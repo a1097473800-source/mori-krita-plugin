@@ -5,7 +5,7 @@ from PyQt5.QtGui import (QColor, QIcon, QImage, QPainter, QPen, QPixmap, QPolygo
                          QLinearGradient, QPainterPath)
 from PyQt5.QtWidgets import (QWidget, QFrame, QVBoxLayout, QHBoxLayout, QLabel,
                             QPushButton, QToolButton, QComboBox, QPlainTextEdit,
-                            QCheckBox, QScrollArea,
+                            QAction, QCheckBox, QScrollArea,
                             QSizePolicy, QGridLayout, QDialog, QApplication, QSlider,
                             QStyleOptionSlider, QStyle)
 from .reference_presets import CANVAS_SOURCE, REFERENCE_PRESETS
@@ -22,9 +22,12 @@ QLabel[role='section'] { font-size:12px; font-weight:600; color:#e3e3eb; }
 QPushButton, QToolButton { background:#303035; border:1px solid #39393e; border-radius:5px; padding:5px 8px; color:#eeeeee; }
 QPushButton:hover, QToolButton:hover { background:#37343e; border-color:#777083; }
 QPushButton:disabled, QToolButton:disabled { background:#25252b; color:#666674; border-color:#303037; }
-QPushButton[role='primary'] { background:#6845ff; color:#ffffff; border:0; font-weight:500; padding:8px 10px; }
-QPushButton[role='primary']:hover { background:#795bff; }
+QPushButton[role='primary'], QToolButton[role='primary'] { background:#6845ff; color:#ffffff; border:0; font-weight:500; padding:8px 10px; }
+QPushButton[role='primary']:hover, QToolButton[role='primary']:hover { background:#795bff; }
 QPushButton[role='primary']:disabled { background:#303035; color:#777777; }
+QToolButton#MoriRealtimeApply { padding:4px 6px; }
+QToolButton#MoriRealtimeApply:pressed { background:#5836e8; }
+QToolButton#MoriRealtimeApply:disabled { background:#3c334b; color:#c1afdc; }
 QToolButton[role='ghost'], QToolButton[role='window'], QToolButton[role='mode'] { background:transparent; border:0; color:#a4a1ae; padding:3px 6px; }
 QToolButton[role='window'] { padding:0; }
 QToolButton[role='mode'] { color:#eeedf2; padding:3px 14px 3px 5px; }
@@ -70,8 +73,8 @@ QComboBox[role='reference'] { background:#2a2a2f; border:0; padding:5px 20px 5px
 QComboBox[role='reference']:focus { border:0; }
 QPushButton#MoriLiveStart { min-width:48px; padding:4px 11px; font-size:12px; }
 QPushButton#MoriLiveStart[live='true'] { background:#3c334b; color:#d3c0f5; }
-QPushButton#MoriLiveApply { background:transparent; border:0; padding:5px 0; color:#c0bec9; }
-QPushButton#MoriLiveApply:disabled { background:transparent; color:#74747e; }
+QToolButton#MoriLiveApply { background:transparent; border:0; padding:5px 0; color:#c0bec9; }
+QToolButton#MoriLiveApply:disabled { background:transparent; color:#74747e; }
 QToolButton#MoriLiveAddReference { background:transparent; border:0; padding:3px 4px; color:#bdbdc7; font-size:11px; }
 QLabel#MoriBeta { background:#312d3b; color:#b8a9d7; border:0; border-radius:3px; padding:1px 5px; font-size:10px; }
 QSlider#MoriVariation { background:transparent; }
@@ -700,13 +703,16 @@ class RealtimePanel(QWidget):
         self.result_info = _label("", "muted")
         self.result_info.hide()
         footer.addStretch()
-        self.apply = QPushButton("放入画布")
+        self.apply_action = QAction(ui_icon("apply", "#ffffff"), "放入画布", self)
+        self.apply_action.setToolTip("生成预览后，可将结果放入画布的新图层")
+        self.apply_action.setEnabled(False)
+        self.apply_action.triggered.connect(self.apply_requested)
+        self.apply = QToolButton()
         self.apply.setObjectName("MoriLiveApply")
+        self.apply.setDefaultAction(self.apply_action)
+        self.apply.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
         self.apply.setMinimumHeight(32)
         self.apply.setIconSize(QSize(14, 14))
-        self.apply.setIcon(ui_icon("apply"))
-        self.apply.setEnabled(False)
-        self.apply.clicked.connect(self.apply_requested)
         footer.addWidget(self.apply)
         result_layout.addLayout(footer)
         self.live.toggled.connect(self._update_actions)
@@ -971,10 +977,10 @@ class RealtimePanel(QWidget):
         self._image = image
         self.result_info.setText("%.1f 秒 · %d×%d" % (seconds, image.width(), image.height()))
         self.result_info.setToolTip(self.result_info.text())
-        self.apply.setEnabled(True)
+        self.apply_action.setEnabled(True)
         self.expand.setEnabled(True)
         self.preview_tools.show()
-        self.apply.setToolTip(self.result_info.text())
+        self.apply_action.setToolTip("将此结果作为新图层放入原画布\n" + self.result_info.text())
         self.compare.setEnabled(self._source_image is not None)
         self.preview.set_image(self._source_image if self.compare.isChecked() else image, reset=first)
         if self._large_dialog is not None:
@@ -988,7 +994,8 @@ class RealtimePanel(QWidget):
         self.compare.setEnabled(False)
         self.preview.set_image(None)
         self.result_info.setText("")
-        self.apply.setEnabled(False)
+        self.apply_action.setEnabled(False)
+        self.apply_action.setToolTip("生成预览后，可将结果放入画布的新图层")
         self.expand.setEnabled(False)
         self.preview_tools.hide()
         if self._large_dialog is not None:

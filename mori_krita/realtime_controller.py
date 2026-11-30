@@ -522,7 +522,8 @@ class RealtimeController(QObject):
             if self._result["target"].document_key != self._document_id:
                 raise ValueError("请切回生成时的原画布。")
             import_result(self.docker._bridge, self._result)
-            self.panel.apply.setEnabled(False)
+            self.panel.apply_action.setEnabled(False)
+            self.panel.apply_action.setToolTip("此结果已放入画布")
             self.panel.set_status("已放入独立结果图层 · 原始主体与参考图层保留。", state="applied")
             self._result = None  # One click cannot accidentally duplicate an import.
         except Exception as error:

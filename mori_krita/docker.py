@@ -199,6 +199,18 @@ class MoriDocker(DockWidget):
         set_dark_surface(self._pages)
         self._realtime_panel = RealtimePanel(self._pages)
         self._pages.addWidget(self._realtime_panel)
+        self._realtime_apply = QToolButton(titlebar)
+        self._realtime_apply.setObjectName("MoriRealtimeApply")
+        self._realtime_apply.setProperty("role", "primary")
+        self._realtime_apply.setDefaultAction(self._realtime_panel.apply_action)
+        self._realtime_apply.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self._realtime_apply.setIconSize(QSize(14, 14))
+        # Let the dock reach its compact layout before the wide title's size hint clamps it.
+        self._realtime_apply.setMinimumWidth(1)
+        self._realtime_apply.setFixedHeight(28)
+        self._realtime_apply.setCursor(Qt.PointingHandCursor)
+        self._realtime_apply.setAccessibleName("将实时生成结果放入画布")
+        title_layout.insertWidget(title_layout.indexOf(self._settings_entry), self._realtime_apply)
         self._restore_realtime_preferences()
         self._realtime_panel.settings_requested.connect(lambda: self._show_settings("realtime"))
         workbench = QWidget(self._pages)
@@ -332,8 +344,6 @@ class MoriDocker(DockWidget):
         self._pages.setCurrentIndex(index)
         self._mode_actions[index].setChecked(True)
         self._mode_button.setText("实时模式" if index == 0 else "工作台")
-        self._beta_label.setVisible(index == 0)
-        self._title_separator.setVisible(index == 0)
         self._arrange_workbench_toolbar()
         self._status_label.setVisible(index == 1)
         self._schedule_surface()
@@ -354,6 +364,10 @@ class MoriDocker(DockWidget):
         if self._closing:
             return
         workbench = self._pages.currentIndex() == 1
+        self._realtime_apply.setVisible(not workbench)
+        compact_realtime = not workbench and self.width() < 440
+        self._beta_label.setVisible(not workbench and not compact_realtime)
+        self._title_separator.setVisible(not workbench and not compact_realtime)
         inline = workbench and self.width() >= 620
         toolbar = self._workbench_toolbar
         if inline != self._toolbar_inline:
@@ -370,7 +384,10 @@ class MoriDocker(DockWidget):
         # QDockWidget reserves its title height from sizeHint(), not just the
         # widget's fixedHeight. Include the breathing room in the real layout
         # hint so a tabbed native dock cannot paint the webview over the buttons.
-        self._title_layout.setContentsMargins(10, 12 if inline else 3, 8, 12 if inline else 3)
+        self._title_layout.setSpacing(3 if compact_realtime else 7)
+        vertical = 12 if inline else 3
+        self._title_layout.setContentsMargins(4 if compact_realtime else 10, vertical,
+                                             4 if compact_realtime else 8, vertical)
         self._titlebar.setFixedHeight(56 if inline else 38)
         toolbar.setVisible(workbench)
 

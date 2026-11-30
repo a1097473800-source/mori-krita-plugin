@@ -278,6 +278,8 @@ class FakeMoriClient:
             elif route.path == "/api/auth/login": value = self.login(payload.get("email"), payload.get("password"))
             elif route.path == "/api/auth/logout": value = self.logout()
             elif route.path == "/api/config": value = self.config()
+            elif method == "GET" and route.path == "/api/state":
+                value = {"id": "default", "name": "Krita 测试画布", "revision": 0, "nodes": [], "edges": []}
             elif route.path == "/api/account":
                 value = {"profile": {**USER, "avatar": None, "hasPassword": True},
                          "preferences": {"language": "zh-CN", "creatorLanguage": "auto", "shortcutPreset": "win", "shortcuts": {}}}

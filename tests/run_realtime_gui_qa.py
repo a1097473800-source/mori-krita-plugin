@@ -12,9 +12,9 @@ from types import ModuleType, SimpleNamespace
 
 
 def main(arguments):
-    from PyQt5.QtCore import QEventLoop, QTimer, Qt, QByteArray
-    from PyQt5.QtGui import QImage, QPixmap
-    from PyQt5.QtWidgets import QMainWindow, QLabel
+    from PyQt5.QtCore import QEvent, QEventLoop, QPointF, QTimer, Qt, QByteArray
+    from PyQt5.QtGui import QImage, QMouseEvent, QPixmap
+    from PyQt5.QtWidgets import QApplication, QMainWindow, QLabel
     from krita import Krita
     from realtime_gui import configure
     from mock_client import pattern_png
@@ -53,6 +53,7 @@ def main(arguments):
     canvas.setPixmap(QPixmap.fromImage(image).scaled(700, 700, Qt.KeepAspectRatio, Qt.SmoothTransformation))
     main.setCentralWidget(canvas)
     dock = docker.MoriDocker()
+    dock._settings.setValue("automaticUpdates", False)
     dock._bridge = bridge.KritaBridge(selected)
     main.addDockWidget(Qt.RightDockWidgetArea, dock)
     main.show()
@@ -64,6 +65,46 @@ def main(arguments):
               "external_model_calls": 0, "real_credits_spent": 0}
     state = {"stage": "account", "started": time.monotonic()}
     panel = dock._realtime_panel
+    title_apply = dock._realtime_apply
+
+    def check_title_button(width):
+        main.resizeDocks([dock], [width], Qt.Horizontal)
+        for _ in range(3):
+            QApplication.processEvents()
+        assert dock.width() == width, (width, dock.width())
+        assert title_apply.isVisible() and title_apply.text() == "放入画布"
+        assert title_apply.width() >= title_apply.sizeHint().width(), (width, title_apply.geometry())
+        assert title_apply.visibleRegion().boundingRect().contains(title_apply.rect())
+        assert dock._settings_entry.visibleRegion().boundingRect().contains(dock._settings_entry.rect())
+        assert title_apply.geometry().right() < dock._settings_entry.geometry().left()
+
+    def check_manual_import():
+        assert panel.apply.isEnabled()
+        main.resize(1700, 1000)
+        for width in (760, 340):
+            check_title_button(width)
+            dock.titleBarWidget().grab().save(str(output / ("realtime-title-%d.png" % width)), "PNG")
+        expected_image = bridge._fit_import_image(panel._image, doc.width(), doc.height())
+        source_pixels = bytes(subject.pixelData(0, 0, doc.width(), doc.height()))
+        root = doc.rootNode()
+        previous = {node.uniqueId().toString() for node in root.childNodes()}
+        center = QPointF(title_apply.rect().center())
+        for event, buttons in ((QEvent.MouseButtonPress, Qt.LeftButton), (QEvent.MouseButtonRelease, Qt.NoButton)):
+            QApplication.sendEvent(title_apply, QMouseEvent(event, center, Qt.LeftButton, buttons, Qt.NoModifier))
+        doc.waitForDone()
+        current = root.childNodes()
+        assert len(current) == len(previous) + 1
+        new, = [node for node in current if node.uniqueId().toString() not in previous]
+        assert new.name().startswith(layers.OUTPUT_PREFIX) and new.type() == "paintlayer"
+        assert bytes(new.pixelData(0, 0, doc.width(), doc.height())) == bridge._image_bytes(expected_image)
+        assert bytes(subject.pixelData(0, 0, doc.width(), doc.height())) == source_pixels
+        assert not title_apply.isEnabled() and not panel.apply.isEnabled()
+        title_apply.click()
+        assert len(root.childNodes()) == len(current)
+        report["manual_title_button_imports_preview_once"] = True
+        report["realtime_title_button_verified_widths"] = [760, 340]
+        main.resizeDocks([dock], [420], Qt.Horizontal)
+        main.resize(1200, 1000)
 
     def finish():
         timer.stop()
@@ -76,7 +117,6 @@ def main(arguments):
         report["passed"] = bool(state["stage"] == "complete" and not report.get("error"))
         main.grab().save(str(output / "realtime-window.png"), "PNG")
         dock.grab().save(str(output / "realtime-panel.png"), "PNG")
-        from PyQt5.QtWidgets import QApplication
         QApplication.processEvents()
         panel.references_box.grab().save(str(output / "reference-picker.png"), "PNG")
         from mori_krita.login_dialog import MoriLoginDialog
@@ -91,7 +131,8 @@ def main(arguments):
     def tick():
         try:
             if time.monotonic() - state["started"] > 50:
-                raise AssertionError("Timed out at " + state["stage"] + ": " + panel.status.text())
+                message = dock._web._status.text() if state["stage"] == "webview" else panel.status.text()
+                raise AssertionError("Timed out at " + state["stage"] + ": " + message)
             controller = dock._realtime
             if state["stage"] == "account":
                 if not controller._authenticated:
@@ -99,6 +140,7 @@ def main(arguments):
                 assert not dock._web_started
                 assert not dock.testAttribute(Qt.WA_NativeWindow)
                 assert not dock._web._host.testAttribute(Qt.WA_NativeWindow)
+                assert title_apply.isVisible() and not title_apply.isEnabled()
                 report["webview_lazy"] = True
                 panel.prompt.setPlainText("保持草图的构图与轮廓，参考金属材质，生成精致的产品设计。")
                 controller.refresh()
@@ -138,7 +180,14 @@ def main(arguments):
             elif state["stage"] in ("single", "repeat_single"):
                 expected = 3 if state["stage"] == "single" else 4
                 outputs = [node for node in doc.rootNode().childNodes() if node.name().startswith(layers.OUTPUT_PREFIX)]
-                if len(outputs) != expected or controller._task is not None:
+                if controller._task is not None:
+                    return
+                if state["stage"] == "repeat_single":
+                    if not title_apply.isEnabled():
+                        return
+                    assert len(outputs) == expected - 1
+                    check_manual_import()
+                elif len(outputs) != expected:
                     return
                 assert not panel.live.isChecked()
                 assert panel.submit.isEnabled()
@@ -152,6 +201,7 @@ def main(arguments):
                 assert dock._gateway.client.generation_calls == expected
                 if expected == 3:
                     report["single_submit_stops_automatic_generation"] = True
+                    panel.writeback.setChecked(False)
                     panel.submit.click()
                     state["stage"] = "repeat_single"
                     return
@@ -161,10 +211,10 @@ def main(arguments):
                 report["reference_count"] = len(dock._gateway.client.jobs()[-1]["references"])
                 dock._web.ready.connect(lambda: report.update(workbench_webview_ready=True))
                 dock._set_mode(1)
+                assert not title_apply.isVisible()
                 state["stage"] = "webview"
             elif state["stage"] == "webview" and report.get("workbench_webview_ready"):
                 from unittest import mock
-                from PyQt5.QtWidgets import QApplication
                 QApplication.processEvents()
                 toolbar = dock._workbench_toolbar
                 report["workbench_toolbar_height"] = toolbar.height()
@@ -174,6 +224,7 @@ def main(arguments):
                 assert dock._import_button.parentWidget() is toolbar
                 assert not dock._reference_mode.isVisible()
                 dock._show_settings("canvas")
+                dock._settings_dialog.reference_cards[0].click()
                 dock._settings_dialog.reference_cards[1].click()
                 dock._settings_dialog.hide()
                 assert dock._reference_mode.currentData() == "original"
