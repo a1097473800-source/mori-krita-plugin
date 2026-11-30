@@ -144,6 +144,40 @@ class CloudGatewayTests(unittest.TestCase):
             with self.assertRaises(fixture.GatewayError):
                 self.gateway.handle("DELETE", path)
 
+    def test_canvas_organization_and_temporary_styles_keep_cloud_context_and_methods(self):
+        canvas = "22222222-2222-4222-8222-222222222222"
+        run = "11111111-1111-4111-8111-111111111111"
+        routes = {
+            "/api/canvas/organize": {"GET", "POST"},
+            "/api/canvas/organize/" + run: {"GET"},
+            "/api/canvas/organize/" + run + "/cancel": {"POST"},
+            "/api/canvas/styles?nodeIds=one,two": {"GET", "POST"},
+            "/api/canvas/styles/" + run: {"GET"},
+            "/api/canvas/styles/" + run + "/cancel": {"POST"},
+            "/api/canvas/styles/" + run + "/save": {"POST"},
+        }
+        payload = {"clientRequestId": "request-12345678", "expectedRevision": 7, "nodeIds": ["one", "two"]}
+        for path, methods in routes.items():
+            for method in methods:
+                with self.subTest(path=path, method=method):
+                    body = json.dumps(payload).encode() if method == "POST" else None
+                    self.gateway.handle(method, path, body, browser_user="alice", enforce_user=True, browser_canvas=canvas)
+                    self.assertEqual(self.client.canvas_calls[-1], (method, path, canvas))
+                    self.assertEqual(self.client.calls[-1][2], payload if body else None)
+            before = len(self.client.calls)
+            for wrong in {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"} - methods:
+                with self.assertRaises(fixture.GatewayError):
+                    self.gateway.handle(wrong, path, browser_user="alice", enforce_user=True, browser_canvas=canvas)
+            with self.assertRaises(fixture.GatewayError):
+                self.gateway.handle(next(iter(methods)), path, browser_user="bob", enforce_user=True, browser_canvas=canvas)
+            self.assertEqual(len(self.client.calls), before)
+        for path in ("/api/canvas/styles/invalid", "/api/canvas/organize/" + run + "/save",
+                     "/api/canvas/styles/" + run + "/delete", "/api/canvas/admin"):
+            with self.assertRaises(fixture.GatewayError):
+                self.gateway.handle("POST", path)
+        with self.assertRaises(fixture.GatewayError):
+            self.gateway.handle("GET", "/api/canvas/styles", browser_canvas="foreign-private-canvas")
+
     def test_legacy_migration_is_restartable_and_never_overwrites_default(self):
         spec = importlib.util.spec_from_file_location("mori_migration_fixture",
             Path(__file__).resolve().parents[1] / "mori_krita/canvas_sync.py")

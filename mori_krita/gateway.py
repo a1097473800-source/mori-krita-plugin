@@ -738,6 +738,10 @@ class MoriGateway:
         # New website actions retain explicit methods. This does not open an
         # unrestricted proxy to administration or future server endpoints.
         new_routes = (
+            (r"/api/canvas/(?:organize|styles)", ("GET", "POST")),
+            (r"/api/canvas/(?:organize|styles)/" + CANVAS_ID, ("GET",)),
+            (r"/api/canvas/(?:organize|styles)/" + CANVAS_ID + r"/cancel", ("POST",)),
+            (r"/api/canvas/styles/" + CANVAS_ID + r"/save", ("POST",)),
             (CANVAS_PATH, ("DELETE",)),
             (CANVAS_PATH + r"/restore", ("POST",)),
             (r"/api/account/(?:profile|preferences)", ("PATCH",)),
