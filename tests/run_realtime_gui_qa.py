@@ -39,6 +39,7 @@ def main(arguments):
     ref_image = QImage.fromData(pattern_png(1, 160, 120)).convertToFormat(QImage.Format_ARGB32)
     reference.setPixelData(QByteArray(bridge._image_bytes(ref_image)), 0, 0, 160, 120)
     doc.rootNode().addChildNode(reference, None)
+    assert reference.setColorSpace("RGBA", "U8", "sRGB-elle-V2-g10.icc")
     reference.setVisible(False)
     doc.refreshProjection()
     doc.waitForDone()

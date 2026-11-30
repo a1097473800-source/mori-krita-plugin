@@ -363,6 +363,41 @@ class RealtimeNativeTests(unittest.TestCase):
         self.assertEqual(snapshots[1].image.pixelColor(0, 0).name(), "#ddaa55")
         self.assertEqual(self.doc.activeNode(), self.active_before)
 
+    def test_non_srgb_reference_capture_does_not_open_png_options(self):
+        from PyQt5.QtCore import QTimer
+        from PyQt5.QtWidgets import QApplication, QDialog
+
+        native = Krita.instance()
+        self.addCleanup(native.setBatchmode, native.batchmode())
+        native.setBatchmode(False)
+        self.assertTrue(self.reference.setColorSpace("RGBA", "U8", "sRGB-elle-V2-g10.icc"))
+        self.reference.setVisible(False)
+        self.doc.refreshProjection()
+        self.doc.waitForDone()
+        dialogs = []
+
+        def dismiss_dialog():
+            dialog = QApplication.activeModalWidget()
+            if isinstance(dialog, QDialog):
+                dialogs.append(dialog.windowTitle())
+                dialog.accept()
+
+        # A regression opens a nested Qt event loop. Record it and let CI continue.
+        watcher = QTimer()
+        watcher.timeout.connect(dismiss_dialog)
+        watcher.start(25)
+        try:
+            _, reference = layers_module.capture_layers(self.bridge, "canvas", self.ids()[1])
+        finally:
+            watcher.stop()
+        self.assertEqual(dialogs, [])
+        self.assertFalse(native.batchmode())
+        self.assertFalse(self.reference.visible())
+        self.assertEqual((reference.target.x, reference.target.y, reference.width, reference.height), (12, 8, 32, 24))
+        color = reference.image.pixelColor(16, 12)
+        for channel, expected in zip(color.getRgb(), (221, 170, 85, 255)):
+            self.assertAlmostEqual(channel, expected, delta=2)
+
     def test_zero_variation_is_lossless_without_account_prompt_or_preparation(self):
         snapshots = layers_module.capture_layers(self.bridge, "canvas", [])
         prepare = mock.Mock(side_effect=AssertionError("Zero must not prepare or upload"))

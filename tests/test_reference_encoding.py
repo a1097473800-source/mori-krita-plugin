@@ -45,6 +45,29 @@ class ReferenceQtTests(unittest.TestCase):
                                "selection" if mask else "canvas", "private-document-name", "", mask)
         return bridge.Snapshot(image, target, target.source, "private-document-name", "private-layer-name", read_ms)
 
+    def test_failed_reference_export_restores_the_current_batch_mode(self):
+        if bridge.Krita is None:
+            self.skipTest("Requires libkis")
+        app = bridge.Krita.instance()
+        self.addCleanup(app.setBatchmode, app.batchmode())
+        document = Mock()
+        document.xRes.return_value = document.yRes.return_value = 72.
+        node = Mock()
+        node.colorDepth.return_value = "U16"
+        target = bridge.Target("doc", 0, 0, 8, 4, "layer", "QA")
+
+        def failed_save(*args):
+            self.assertTrue(app.batchmode())
+            raise OSError("synthetic export failure")
+
+        node.save.side_effect = failed_save
+        for previous in (False, True):
+            with self.subTest(batch_mode=previous):
+                app.setBatchmode(previous)
+                with self.assertRaises(OSError):
+                    bridge.KritaBridge()._capture_layer(document, node, target)
+                self.assertEqual(app.batchmode(), previous)
+
     def pixel_import_fixture(self, write_result):
         image = self.image(8, 4)
         target = bridge.Target("frozen-document", 0, 0, 8, 4, "canvas", "QA document", "", b"")

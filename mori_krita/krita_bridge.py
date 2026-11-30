@@ -723,9 +723,16 @@ class KritaBridge:
             options.setProperty("alpha", True)
             options.setProperty("forceSRGB", True)
             options.setProperty("saveSRGBProfile", True)
-            node.save(path, document.xRes() / 72.0, document.yRes() / 72.0, options,
-                      QRect(target.x, target.y, target.width, target.height))
-            if not os.path.isfile(path):
+            # Node.save creates its own export document using Krita's application batch mode.
+            app = Krita.instance()
+            previous_batchmode = app.batchmode()
+            try:
+                app.setBatchmode(True)
+                saved = node.save(path, document.xRes() / 72.0, document.yRes() / 72.0, options,
+                                  QRect(target.x, target.y, target.width, target.height))
+            finally:
+                app.setBatchmode(previous_batchmode)
+            if saved is False or not os.path.isfile(path):
                 raise BridgeError("当前图层导出失败，请尝试读取整个画布")
             with open(path, "rb") as stream:
                 return _decode_image(stream.read(MAX_IMAGE_BYTES + 1))
