@@ -17,7 +17,7 @@ if (-not $destination.StartsWith($resourceRoot.TrimEnd('\') + '\', [System.Strin
 }
 $versionPattern = '(?m)^\s*VERSION\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"\s*$'
 # Only the listed releases share the frontend/runtime contract of this small update.
-$supportedInstalledVersions = @('0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.4.0','0.4.1','0.4.2','0.4.3','0.4.4','0.4.5','0.4.6','0.4.7','0.4.8','0.4.9','0.4.10','0.4.11','0.4.12','0.4.13','0.4.14','0.4.15','0.4.16','0.4.17')
+$supportedInstalledVersions = @('0.3.0','0.3.1','0.3.2','0.3.3','0.3.4','0.3.5','0.3.6','0.3.7','0.4.0','0.4.1','0.4.2','0.4.3','0.4.4','0.4.5','0.4.6','0.4.7','0.4.8','0.4.9','0.4.10','0.4.11','0.4.12','0.4.13','0.4.14','0.4.15','0.4.16','0.4.17','0.4.18')
 $sourceRoot = Join-Path $PSScriptRoot 'mori_krita'
 $layoutSource = Join-Path $PSScriptRoot 'windowlayouts\Mori 工作台.kwl'
 $layoutDestination = Join-Path $resourceRoot 'windowlayouts\Mori 工作台.kwl'
@@ -125,7 +125,7 @@ function Get-MoriUpdateReport {
         RealtimeSupported=($docker.Contains('RealtimeController(self, self._realtime_panel)') -and (Test-Path -LiteralPath (Join-Path $Directory 'realtime_panel.py')) -and (Test-Path -LiteralPath (Join-Path $Directory 'realtime_bridge.py')) -and (Test-Path -LiteralPath (Join-Path $Directory 'realtime_task.py')) -and (Test-Path -LiteralPath (Join-Path $Directory 'realtime_controller.py')))
         NativeImageWorkflowFixed=($tasks.Contains('def _finish_expected_image(') -and $tasks.Contains('timings_ms') -and $composer.Contains('payload["expect_image"] = True'))
         WebUpdatesSupported=((Test-Path -LiteralPath (Join-Path $Directory 'web_updates.py')) -and $docker.Contains('WebUpdateManager'))
-        SmartToolsCompatible=($gateway.Contains('(?:tool-preview|run)') -and $gateway.Contains('/api/tool-library/capabilities') -and $gateway.Contains('(?:cmf-analysis|design-analysis)') -and $gateway.Contains('(?:tool-library/tools|community/items)'))
+        SmartToolsCompatible=($gateway.Contains('(?:tool-preview|run)') -and $gateway.Contains('/api/tool-library/capabilities') -and $gateway.Contains('cmf-analysis') -and $gateway.Contains('design-analysis') -and $gateway.Contains('(?:tool-library/tools|community/items)'))
         BrowserShutdownFixed=($nativeHost.Verified -and $nativeHost.Version -in @('0.4.6','0.4.7','0.4.8','0.4.9','0.4.13','0.4.14','0.4.15','0.4.16'))
         AspectRatioPreserved=($bridge.Contains('def _fit_import_image(') -and $bridge.Contains('scale = min(width / image.width(), height / image.height())') -and $bridge.Contains('image = _fit_import_image(image, target.width, target.height)') -and -not $bridge.Contains('image.scaled(target.width, target.height, Qt.IgnoreAspectRatio'))
         NativeHost=$nativeHost
@@ -176,6 +176,10 @@ if (-not $installedVersion.Success -or $installedVersion.Groups[1].Value -notin 
     throw ('这个更新只适用于Mori ' + ($supportedInstalledVersions -join '、') + '。其他版本请使用完整安装包。')
 }
 $sourceFiles = @(Get-ChildItem -LiteralPath $sourceRoot -File | Where-Object { $_.Extension -in '.py','.html' })
+$packagePaths = @($sourceFiles.Name) + @('icons/cpu.svg', 'icons/sparkles.svg')
+foreach ($path in $packagePaths) {
+    if (-not (Test-Path -LiteralPath (Join-Path $sourceRoot $path) -PathType Leaf)) { throw ('兼容更新文件缺失：' + $path) }
+}
 foreach ($required in @('startup.py','native_loader.py','native_install.py','branding.py','browser_login.py','version.py','__init__.py','docker.py','selection_composer.py','selection_controller.py','selection_geometry.py','qt_lifetime.py','krita_bridge.py','selection_edit.py','selection_tasks.py','gateway.py','api.py','web_updates.py','webview.py','realtime_panel.py','realtime_bridge.py','realtime_task.py','realtime_controller.py')) {
     if (-not ($sourceFiles | Where-Object Name -EQ $required)) {
         throw ('兼容更新文件缺失：' + $required + '。原插件尚未更改。')
@@ -227,13 +231,13 @@ if (Test-Path -LiteralPath $cache -PathType Container) {
     Move-Item -LiteralPath $cache -Destination $savedCache
     Write-Output '已将插件旧Python缓存移入备份。'
 }
-foreach ($file in $sourceFiles) {
-    Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $destination $file.Name) -Force
-}
-foreach ($file in $sourceFiles) {
-    if ((Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne `
-            (Get-FileHash -LiteralPath (Join-Path $destination $file.Name) -Algorithm SHA256).Hash) {
-        throw ('更新文件校验失败：' + $file.Name + '。原版本备份位于：' + $backup)
+New-Item -ItemType Directory -Path (Join-Path $destination 'icons') -Force | Out-Null
+foreach ($path in $packagePaths) {
+    $sourceFile = Join-Path $sourceRoot $path
+    $installedFile = Join-Path $destination $path
+    Copy-Item -LiteralPath $sourceFile -Destination $installedFile -Force
+    if ((Get-FileHash -LiteralPath $sourceFile -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $installedFile -Algorithm SHA256).Hash) {
+        throw ('更新文件校验失败：' + $path + '。原版本备份位于：' + $backup)
     }
 }
 $stagedHost = [IO.Path]::GetFullPath((Join-Path $destination ('.host-update-' + [guid]::NewGuid().ToString('N'))))
