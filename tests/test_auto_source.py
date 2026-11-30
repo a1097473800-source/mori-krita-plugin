@@ -105,6 +105,20 @@ class AutoSourceTests(unittest.TestCase):
         with self.assertRaises(bridge.BridgeError):
             client.detect_source()
 
+    def test_empty_or_off_canvas_layer_allows_render_but_requires_pixels_for_send(self):
+        for bounds in (Rect(width=0, height=0), Rect(x=400, y=300)):
+            with self.subTest(bounds=bounds.values):
+                document = Document(Selection(), Node(bounds=bounds))
+                client = self.client(document)
+                target = client.active_target("layer")
+                self.assertEqual((target.source, target.x, target.y, target.width, target.height),
+                                 ("canvas", 0, 0, 64, 48))
+                self.assertEqual(document.selection_reads, 0)
+                with self.assertRaisesRegex(bridge.BridgeError, "当前图层在画布范围内没有像素"):
+                    client.snapshot("layer")
+        target = self.client(Document(Selection(), Node())).active_target("layer")
+        self.assertEqual((target.source, target.x, target.y, target.width, target.height), ("layer", 2, 3, 8, 6))
+
     def test_snapshot_auto_reads_selection_once_and_records_real_source(self):
         document = Document(Selection(), Node())
         snapshot = self.client(document).snapshot("auto")

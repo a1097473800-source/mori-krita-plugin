@@ -1,6 +1,7 @@
 """Build a Windows x64 offline bundle from clean, verified distributions."""
 import argparse
 import ast
+import configparser
 from datetime import date
 import re
 import hashlib
@@ -10,12 +11,14 @@ import shutil
 import struct
 import subprocess
 import urllib.request
+import xml.etree.ElementTree as ET
 import zipfile
 
 SOURCE = Path(__file__).resolve().parents[1]
 MAGIC = b'MORI-KRITA-SETUP1'
 AI_VERSION = '1.49.0'
 AI_SHA256 = 'a29cadbbdc6d7af06c56ac59615f98c81d974412be5ca0a94fce84a2e4fcebd1'
+AIGC_GROUP = '卓尔谟AIGC模板'
 
 
 def sha(path):
@@ -40,6 +43,29 @@ def extract_plugin(archive, destination, allowed):
             target = destination.joinpath(*relative.parts)
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(package.read(entry))
+
+
+def stage_aigc_templates(stage):
+    group = SOURCE / 'bundle/templates' / AIGC_GROUP
+    target = stage / 'templates' / AIGC_GROUP
+    descriptors = sorted(group.glob('*.desktop'))
+    if len(descriptors) != 28:
+        raise ValueError('Expected 28 AIGC canvas presets.')
+    copy(group / '.directory', target / '.directory')
+    for descriptor in descriptors:
+        config = configparser.ConfigParser(interpolation=None)
+        config.read(descriptor, encoding='utf-8-sig')
+        entry = config['Desktop Entry']
+        link = entry.get('URL[$e]', entry.get('URL', ''))
+        if not re.fullmatch(r'\.source/[\w.-]+\.kra', link):
+            raise ValueError('Invalid canvas template link: ' + descriptor.name)
+        with zipfile.ZipFile(group / link) as archive:
+            image = ET.fromstring(archive.read('maindoc.xml')).find('{*}IMAGE')
+            dimensions = re.search(r'(\d+)x(\d+)\s*$', entry['Name'])
+            if image is None or not dimensions or dimensions.groups() != (image.get('width'), image.get('height')):
+                raise ValueError('Canvas dimensions do not match the preset: ' + descriptor.name)
+        copy(group / link, target / link)
+        copy(descriptor, target / descriptor.name)
 
 
 def main():
@@ -79,6 +105,7 @@ def main():
     # user's Window Layouts chooser after installation.
     for item in (SOURCE / 'windowlayouts').glob('*.kwl'):
         copy(item, stage / 'Krita/share/krita/windowlayouts' / item.name)
+    stage_aigc_templates(stage)
     extract_plugin(args.ai, plugins, {'ai_diffusion', 'ai_diffusion.desktop'})
     actual_ai = re.search(r'^__version__\s*=\s*"([0-9.]+)"',
         (plugins / 'ai_diffusion/__init__.py').read_text(encoding='utf-8'), re.M)
@@ -105,12 +132,13 @@ def main():
             'https://raw.githubusercontent.com/Acly/krita-vision-tools/v2.2.0/LICENSE',
             headers={'User-Agent': 'Mori-Krita-Bundle/' + version})
         vision_license.write_bytes(urllib.request.urlopen(request, timeout=30).read())
-    notice = '''Mori for Krita Windows x64 集成安装包
+    notice = '''DROWM for Krita Windows x64 一键安装包
 
 组件：Krita 5.3.4.1、Mori {VERSION}、AI Diffusion {AI_VERSION}、Vision Tools 2.2.0。
 包含 Microsoft WebView2 x64 离线运行组件。
 
-双击安装程序，关闭正在运行的 Krita 后点击“安装”。完成后从桌面“Krita”打开。
+双击安装程序，可直接使用默认位置，也可点击“浏览”选择程序目录。关闭正在运行的 Krita 后点击“安装”，完成后从桌面“Krita”打开。
+从“新建图像 → 卓尔谟 AIGC”选择画布尺寸。安装时会核对 28 个模板及其源文件。
 三个插件会自动启用。原有画笔、作品、账号与其他插件不会打包给其他电脑。
 安装包包含“Krita/share/krita/windowlayouts/Mori 工作台.kwl”布局预设；在 Krita 的“窗口 → 工作区/窗口布局”中选择“Mori 工作台”即可恢复 Mori 与 AI Diffusion 的并列停靠布局。
 包含原生选区助手；也可在工作台选择“Krita 选区”后点击“发送”。
@@ -141,7 +169,7 @@ Google 用户点击“通过浏览器登录（支持 Google）”，在浏览器
 在“更新与版本”查看当前版本、最新版本、更新说明和下载入口。
 启动后自动在后台检查，发现新版本时在齿轮上持续显示小圆点，也可手动重新检查。
 工作台网页通过官网校验后下载；网页已打开时，保存作品并重开 Krita 后生效。
-Mori 插件：在更新页下载新版 Compatibility-Update.zip，退出 Krita 后完整解压，双击“更新已安装插件.cmd”，无需重装整个 Krita。
+Mori 插件：在「设置 → 更新与版本」点击「下载并安装」，保存作品并在方便时重启 Krita。
 https://github.com/a1097473800-source/mori-krita-plugin/releases
 官网更新与下载：https://morinet.chat/krita-plugin/manifest.json
 
@@ -150,14 +178,18 @@ https://github.com/a1097473800-source/mori-krita-plugin/releases
 生成期间禁用重复提交；暂停只停止后续生成，已提交的本次任务仍会完成。
 '''
     (stage / 'licenses/说明.txt').write_text(notice, encoding='utf-8-sig')
-    build = version + '-' + args.build_date + '-' + sha(SOURCE / 'mori_krita/__init__.py')[:8]
+    build_hash = hashlib.sha256()
+    for item in sorted((SOURCE / 'mori_krita').glob('*.py')) + sorted((SOURCE / 'bundle').rglob('*')):
+        if item.is_file():
+            build_hash.update(bytes.fromhex(sha(item)))
+    build = version + '-' + args.build_date + '-' + build_hash.hexdigest()[:8]
     manifest = {
         'product': 'MoriKrita', 'build': build,
         'versions': {'krita': '5.3.4.1', 'mori': version, 'aiDiffusion': AI_VERSION, 'visionTools': '2.2.0'},
         'archives': {'aiDiffusion': sha(args.ai), 'visionTools': sha(args.vision)},
         'selectionOverlayRemoved': False,
         'selectionAssistantEnabled': True,
-        'updates': {'workbench': 'verified-online-manifest', 'nativePlugin': 'startup-check-with-manual-install',
+        'updates': {'workbench': 'verified-online-manifest', 'nativePlugin': 'verified-in-app-install-on-restart',
                     'pluginManifest': 'https://morinet.chat/krita-plugin/manifest.json',
                     'releasePage': 'https://github.com/a1097473800-source/mori-krita-plugin/releases'},
         'windowLayoutPreset': 'Mori 工作台.kwl',
@@ -171,7 +203,7 @@ https://github.com/a1097473800-source/mori-krita-plugin/releases
         relative = path.relative_to(stage)
         if relative.parts[0] == 'Krita' and (len(relative.parts) < 2 or relative.parts[1] not in allowed_krita):
             continue
-        if relative.parts[0] not in {'Krita', 'plugins', 'actions', 'prerequisites', 'licenses',
+        if relative.parts[0] not in {'Krita', 'plugins', 'actions', 'templates', 'prerequisites', 'licenses',
                                      'installer-support.ps1', 'install-bundle.ps1'}:
             continue
         if path.suffix in {'.pyc', '.log', '.db', '.sqlite'} or '__pycache__' in relative.parts:
@@ -193,10 +225,10 @@ https://github.com/a1097473800-source/mori-krita-plugin/releases
     stub = stage.parent / 'MoriKritaSetup.stub.exe'
     compiler = Path('C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe')
     subprocess.run([str(compiler), '/nologo', '/target:winexe', '/platform:x64', '/optimize+',
-                    '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
+                    '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Web.Extensions.dll',
                     '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll',
                     '/out:' + str(stub), str(build_cs)], check=True)
-    setup = output / ('Mori-Krita-' + version + '-Windows-x64-Setup.exe')
+    setup = output / ('DROWM-Krita-' + version + '-Windows-x64-Setup.exe')
     with setup.open('wb') as target:
         for part in (stub, payload):
             with part.open('rb') as stream:
@@ -217,6 +249,7 @@ https://github.com/a1097473800-source/mori-krita-plugin/releases
         maintenance.extend(sorted((SOURCE / 'prerequisites').glob('*.html')))
         maintenance.extend(sorted((SOURCE / 'prerequisites').glob('*.txt')))
         maintenance.extend(sorted((SOURCE / 'windowlayouts').glob('*.kwl')))
+        maintenance.extend(p for p in sorted((SOURCE / 'bundle/templates').rglob('*')) if p.is_file())
         for path in maintenance:
             package.write(path, path.relative_to(SOURCE).as_posix())
     print(json.dumps(report, ensure_ascii=False), flush=True)

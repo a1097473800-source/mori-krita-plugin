@@ -89,6 +89,61 @@ class CloudGatewayTests(unittest.TestCase):
                 self.gateway.handle("DELETE", path)
         self.assertEqual(self.client.calls, [])
 
+    def test_delete_trash_restore_preserve_revision_and_clear_native_selection(self):
+        alternate = "22222222-2222-4222-8222-222222222222"
+        for deleted, fallback in (("default", alternate), (alternate, "default")):
+            with self.subTest(deleted=deleted):
+                path = "/api/canvases/" + deleted
+                live = {"id": deleted, "revision": 3, "deletedAt": None}
+                trash = dict(live, deletedAt="2026-11-29T10:00:00.000Z")
+                self.gateway.cloud_canvas_ids.add(deleted)
+                self.gateway.handle("POST", "/krita/selection", b'{"assetId":"image"}', browser_canvas=deleted)
+                payload = b'{"expectedRevision":3}'
+                self.client.responses[("DELETE", path)] = (409, {"code": "STATE_CONFLICT"})
+                self.assertEqual(self.gateway.handle("DELETE", path, payload, browser_canvas=deleted)[0], 409)
+                self.assertEqual(self.gateway.selected_asset, "image")
+                self.client.responses[("DELETE", path)] = {"removed": True, "canvas": trash, "nextCanvasId": fallback}
+                result = self.gateway.handle("DELETE", path, payload, "alice", True, deleted)
+                self.assertEqual(json.loads(result[2])["canvas"], trash)
+                self.assertEqual(self.client.calls[-1], ("DELETE", path, {"expectedRevision": 3}))
+                self.assertEqual(self.gateway.active_canvas, fallback)
+                self.assertIsNone(self.gateway.selected_asset)
+                self.client.responses[("GET", "/api/canvases?view=trash")] = {"canvases": [trash], "defaultCanvasId": fallback}
+                self.gateway.handle("GET", "/api/canvases?view=trash", browser_canvas=fallback)
+                with self.assertRaises(fixture.GatewayError):
+                    self.gateway.handle("GET", "/krita/events", browser_canvas=deleted)
+                restore = {"expectedRevision": 3, "expectedDeletedAt": trash["deletedAt"]}
+                self.client.responses[("POST", path + "/restore")] = dict(live, revision=4)
+                result = self.gateway.handle("POST", path + "/restore", json.dumps(restore).encode(), "alice", True, fallback)
+                self.assertEqual(json.loads(result[2])["revision"], 4)
+                self.assertEqual(self.client.calls[-1], ("POST", path + "/restore", restore))
+                self.assertEqual(self.gateway.handle("GET", "/krita/events", browser_canvas=deleted)[0], 200)
+
+    def test_updated_workbench_routes_require_the_site_method_and_current_account(self):
+        uid = "11111111-1111-4111-8111-111111111111"
+        routes = [("DELETE", "/api/canvases/" + uid), ("POST", "/api/canvases/default/restore"),
+                  ("PATCH", "/api/account/profile"), ("PATCH", "/api/account/preferences"),
+                  ("GET", "/api/tools"), ("GET", "/api/video/config"), ("GET", "/api/video/jobs?scope=all"),
+                  ("POST", "/api/video/assets"), ("POST", "/api/video/generate"),
+                  ("POST", "/api/video/jobs/" + uid + "/cancel"), ("POST", "/api/video/jobs/" + uid + "/resume"),
+                  ("POST", "/api/3d/assets"), ("POST", "/api/3d/quote"), ("POST", "/api/3d/generate"),
+                  ("POST", "/api/tool-library/cmf-region-analysis"), ("GET", "/api/tool-library/cmf-region-analysis/" + uid),
+                  ("POST", "/api/tool-library/cmf-region-analysis/" + uid + "/cancel")]
+        for method, path in routes:
+            with self.subTest(method=method, path=path):
+                self.gateway.handle(method, path, browser_user="alice", enforce_user=True, browser_canvas=uid)
+                self.assertEqual(self.client.canvas_calls[-1], (method, path, uid))
+                before = len(self.client.calls)
+                for wrong in {"GET", "HEAD", "POST", "PATCH", "PUT", "DELETE"} - {method}:
+                    with self.assertRaises(fixture.GatewayError):
+                        self.gateway.handle(wrong, path, browser_user="alice", enforce_user=True)
+                with self.assertRaises(fixture.GatewayError):
+                    self.gateway.handle(method, path, browser_user="bob", enforce_user=True)
+                self.assertEqual(len(self.client.calls), before)
+        for path in ("/api/canvases/invalid", "/api/canvases/" + uid + "/purge", "/api/3d/admin"):
+            with self.assertRaises(fixture.GatewayError):
+                self.gateway.handle("DELETE", path)
+
     def test_legacy_migration_is_restartable_and_never_overwrites_default(self):
         spec = importlib.util.spec_from_file_location("mori_migration_fixture",
             Path(__file__).resolve().parents[1] / "mori_krita/canvas_sync.py")

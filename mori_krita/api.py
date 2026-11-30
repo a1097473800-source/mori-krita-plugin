@@ -31,7 +31,7 @@ _IDENTIFIER = re.compile(r"^[A-Za-z0-9_-]{1,100}$")
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{8,100}$")
 _RESPONSE_HEADERS = frozenset((
     "content-type", "cache-control", "retry-after", "content-disposition",
-    "etag", "last-modified", "content-language",
+    "etag", "last-modified", "content-language", "accept-ranges", "content-range", "content-length",
 ))
 
 
@@ -278,6 +278,9 @@ def _request_id(value: str) -> str:
 class MoriClient:
     """Account-isolated memory CookieJar with an optional encrypted session store."""
 
+    # The website sends base64 JSON for up to 256 MiB of video or 200 MiB of GLB.
+    media_upload_limits = {"/api/video/assets": 350 * 1024 * 1024, "/api/3d/assets": 280 * 1024 * 1024}
+
     def __init__(self, base_url: str = "https://morinet.chat", timeout: float = 30, *,
                  session_store=None, _transport_pool=None, _proxy_config=None):
         if not isinstance(base_url, str) or re.search(r"[\x00-\x20\\]", base_url):
@@ -523,7 +526,8 @@ class MoriClient:
             self.clear_session()
 
     def raw_request(self, method: str, path: str, body: bytes | None = None,
-                    content_type: str | None = None, progress=None, *, canvas_id=None) -> tuple[int, dict[str, str], bytes]:
+                    content_type: str | None = None, progress=None, *, canvas_id=None,
+                    byte_range=None) -> tuple[int, dict[str, str], bytes]:
         """Return HTTP status/selected headers/body, including HTTP errors.
 
         Cookie and Set-Cookie stay private to this client. This entry point is
@@ -537,11 +541,17 @@ class MoriClient:
         route = urllib.parse.urlsplit(url).path
         if body is not None and not isinstance(body, bytes):
             raise MoriApiError("请求内容必须是字节数据", code="INVALID_BODY")
-        if body is not None and len(body) > MAX_UPLOAD_BYTES * 4 // 3 + 65536:
-            raise MoriApiError("上传内容过大", code="REQUEST_TOO_LARGE")
+        upload_limit = self.media_upload_limits.get(route, MAX_UPLOAD_BYTES * 4 // 3 + 65536)
+        if body is not None and len(body) > upload_limit:
+            raise MoriApiError("上传内容过大", 413, "REQUEST_TOO_LARGE")
         if content_type and re.search(r"[\r\n]", content_type):
             raise MoriApiError("请求类型无效", code="INVALID_BODY")
         headers = {"Accept": "application/json, image/*;q=0.9", "User-Agent": "Mori-Krita/0.1"}
+        if byte_range is not None:
+            if (method not in ("GET", "HEAD") or not route.startswith("/media/") or
+                    not re.fullmatch(r"bytes=(?:[0-9]{1,16}-[0-9]{0,16}|-[0-9]{1,16})", byte_range)):
+                raise MoriApiError("媒体读取范围无效", 416, "INVALID_RANGE")
+            headers["Range"] = byte_range
         canvas_id = self._canvas_id if canvas_id is None else canvas_id
         if canvas_id is not None:
             if not isinstance(canvas_id, str) or not re.fullmatch(r"default|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}", canvas_id):
@@ -575,7 +585,9 @@ class MoriClient:
                 with response:
                     status = response.getcode()
                     limit = MAX_IMAGE_BYTES if route.startswith("/media/") else MAX_JSON_BYTES
-                    data = self._read_limited(response, limit)
+                    if route.startswith("/media/") and route.endswith((".mp4", ".mp3", ".wav", ".glb")):
+                        limit = 256 * 1024 * 1024
+                    data = b"" if method == "HEAD" else self._read_limited(response, limit)
                     response_headers = {
                         key.lower(): value for key, value in response.headers.items()
                         if key.lower() in _RESPONSE_HEADERS

@@ -5,14 +5,18 @@ import http.client
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest import mock
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from urllib.parse import urlsplit
 
 
-_SPEC = importlib.util.spec_from_file_location("mori_gateway", Path(__file__).resolve().parents[1] / "mori_krita" / "gateway.py")
+_PACKAGE = ModuleType("mori_gateway_fixture")
+_PACKAGE.__path__ = [str(Path(__file__).resolve().parents[1] / "mori_krita")]
+sys.modules[_PACKAGE.__name__] = _PACKAGE
+_SPEC = importlib.util.spec_from_file_location(_PACKAGE.__name__ + ".gateway", Path(_PACKAGE.__path__[0]) / "gateway.py")
 gateway_module = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(gateway_module)
 MoriGateway = gateway_module.MoriGateway
@@ -248,7 +252,7 @@ class GatewayTests(unittest.TestCase):
         assets = [{"id": asset_id, "url": "/media/%s.png" % asset_id, "name": asset_id} for asset_id in asset_ids]
         jobs = [{"id": job_id, "clientRequestId": request_id, "status": "completed", "assetIds": list(asset_ids)}]
         self.client.responses[("GET", "/api/assets")] = assets
-        self.client.responses[("GET", "/api/jobs")] = jobs
+        self.client.responses[("GET", "/api/jobs?scope=all")] = jobs
         self.gateway.handle("GET", "/api/assets")
         self.gateway.handle("GET", "/api/jobs")
 
@@ -266,23 +270,21 @@ class GatewayTests(unittest.TestCase):
                 self.gateway.handle("GET", route)
         self.assertEqual(self.client.calls, [])
 
-    def test_canvas_state_is_account_and_server_scoped(self):
+    def test_legacy_canvas_state_is_account_and_server_scoped(self):
         payload = {"expectedRevision": 0, "name": "Alice", "nodes": [], "edges": []}
-        self.gateway.handle("PUT", "/api/state", json.dumps(payload).encode())
+        store = self.gateway.store
+        store.put(self.gateway._account_key(), payload)
         self.client.user_id = "bob"
-        status, _, data = self.gateway.handle("GET", "/api/state")
-        self.assertEqual(status, 200)
-        self.assertEqual(json.loads(data)["revision"], 0)
+        self.assertEqual(store.get(self.gateway._account_key())["revision"], 0)
         self.client.user_id = "alice"
-        _, _, data = self.gateway.handle("GET", "/api/state")
-        self.assertEqual(json.loads(data)["name"], "Alice")
+        self.assertEqual(store.get(self.gateway._account_key())["name"], "Alice")
         self.assertEqual(self.client.calls, [])
 
-    def test_canvas_revision_prevents_stale_overwrite(self):
+    def test_legacy_canvas_revision_prevents_stale_overwrite(self):
         value = {"expectedRevision": 0, "nodes": [], "edges": []}
-        self.gateway.handle("PUT", "/api/state", json.dumps(value).encode())
+        self.gateway.store.put(self.gateway._account_key(), value)
         with self.assertRaises(GatewayError) as raised:
-            self.gateway.handle("PUT", "/api/state", json.dumps(value).encode())
+            self.gateway.store.put(self.gateway._account_key(), value)
         self.assertEqual(raised.exception.status, 409)
 
     def test_corrupt_saved_state_is_not_replaced_with_an_empty_autosave(self):
@@ -328,41 +330,52 @@ class GatewayTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         original = b'{"name":"Existing", "nodes":[{"id":"kept","data":{}}],"edges":[],"revision":4}'
         path.write_bytes(original)
+        remote_id = "11111111-1111-4111-8111-111111111111"
+        self.client.responses.update({
+            ("POST", "/api/canvases"): {"id": remote_id},
+            ("GET", "/api/state"): {"revision": 0, "nodes": [], "edges": []},
+            ("PUT", "/api/state"): {"revision": 1},
+            ("GET", "/api/canvases"): {"canvases": [{"id": remote_id, "nodeCount": 1}], "defaultCanvasId": "default"},
+        })
         _, _, raw = self.gateway.handle("GET", "/api/canvases")
         self.assertEqual(json.loads(raw)["canvases"][0]["nodeCount"], 1)
         self.assertEqual(path.read_bytes(), original)
-        self.assertEqual(self.client.calls, [])
-        self.assertEqual(len(list(path.parent.iterdir())), 1)
+        writes = [call for call in self.client.canvas_calls if call[0] == "PUT"]
+        self.assertEqual(writes, [("PUT", "/api/state", remote_id)])
+        self.assertEqual(self.client.calls[2][2]["nodes"], json.loads(original)["nodes"])
+        self.client.calls.clear()
+        self.gateway.handle("GET", "/api/canvases")
+        self.assertEqual(self.client.calls, [("GET", "/api/canvases", None)])
 
-    def test_explicit_new_canvas_reserves_server_id_but_never_writes_website_state(self):
-        created = self.create_canvas()
+    def test_legacy_registry_reuses_reserved_id_and_survives_restart(self):
+        key, store = self.gateway._account_key(), self.gateway.store
+        reserved = {"id": "11111111-1111-4111-8111-111111111111"}
+        created = store.create(key, reserved, "new-canvas-request", "Second")
         self.assertEqual(created["id"], "11111111-1111-4111-8111-111111111111")
-        self.assertEqual(self.client.calls[0][:2], ("POST", "/api/canvases"))
-        self.create_canvas()
-        self.assertEqual(len(self.client.calls), 1)
-        self.gateway.handle("PUT", "/api/state", json.dumps({"id": created["id"], "expectedRevision": 0,
-            "name": "Edited", "nodes": [{"id": "new"}], "edges": []}).encode(), browser_canvas=created["id"])
-        _, _, raw = self.gateway.handle("GET", "/api/state")
-        self.assertEqual(json.loads(raw)["nodes"], [])
-        self.assertEqual(len(self.client.calls), 1)
-        restarted = CanvasStore(self.gateway.store.directory)
-        self.assertEqual(restarted.get(self.gateway._account_key(), created["id"])["name"], "Edited")
-        self.assertEqual(len(restarted.list(self.gateway._account_key())["canvases"]), 2)
+        self.assertEqual(store.create(key, reserved, "new-canvas-request", "Second"), created)
+        store.put(key, {"id": created["id"], "expectedRevision": 0, "name": "Edited",
+                        "nodes": [{"id": "new"}], "edges": []}, created["id"])
+        self.assertEqual(store.get(key)["nodes"], [])
+        restarted = CanvasStore(store.directory)
+        self.assertEqual(restarted.get(key, created["id"])["name"], "Edited")
+        self.assertEqual(len(restarted.list(key)["canvases"]), 2)
 
-    def test_canvas_revisions_mismatch_account_and_create_receipts_are_isolated(self):
-        identifier = self.create_canvas()["id"]
+    def test_legacy_canvas_revisions_account_and_create_receipts_are_isolated(self):
+        identifier = "11111111-1111-4111-8111-111111111111"
+        key, store = self.gateway._account_key(), self.gateway.store
+        store.create(key, {"id": identifier}, "request-one", "Second")
         payload = {"id": identifier, "expectedRevision": 0, "name": "Second", "nodes": [], "edges": []}
-        self.gateway.handle("PUT", "/api/state", json.dumps(payload).encode(), browser_canvas=identifier)
+        store.put(key, payload, identifier)
         with self.assertRaises(GatewayError) as conflict:
-            self.gateway.handle("PUT", "/api/state", json.dumps(payload).encode(), browser_canvas=identifier)
+            store.put(key, payload, identifier)
         self.assertEqual(conflict.exception.status, 409)
         with self.assertRaises(GatewayError):
-            self.gateway.handle("PUT", "/api/state", json.dumps({**payload, "expectedRevision": 0}).encode())
+            store.put(key, payload)
         with self.assertRaises(GatewayError):
-            self.create_canvas(name="Different")
+            store.create(key, {"id": identifier}, "request-one", "Different")
         self.client.user_id = "bob"
         with self.assertRaises(GatewayError) as missing:
-            self.gateway.handle("GET", "/api/state", browser_canvas=identifier)
+            store.get(self.gateway._account_key(), identifier)
         self.assertEqual(missing.exception.status, 404)
 
     def test_remote_requests_and_read_caches_use_the_page_canvas(self):
@@ -377,8 +390,13 @@ class GatewayTests(unittest.TestCase):
         _, _, raw = self.gateway.handle("GET", "/api/jobs?scope=all", browser_canvas=identifier)
         self.assertEqual(len(json.loads(raw)), 2)
         self.assertIn("second-job", self.gateway.jobs_by_id)
+        unknown = "22222222-2222-4222-8222-222222222222"
+        self.client.responses[("GET", "/api/config")] = (404, {"code": "CANVAS_NOT_FOUND"})
+        status, _, raw = self.gateway.handle("GET", "/api/config", browser_canvas=unknown)
+        self.assertEqual((status, json.loads(raw)["code"]), (404, "CANVAS_NOT_FOUND"))
+        self.assertEqual(self.client.canvas_calls[-1], ("GET", "/api/config", unknown))
         with self.assertRaises(GatewayError):
-            self.gateway.handle("GET", "/api/config", browser_canvas="22222222-2222-4222-8222-222222222222")
+            self.gateway.handle("GET", "/krita/events", browser_canvas=unknown)
 
     def test_capture_events_stay_on_original_canvas_after_page_switch(self):
         identifier = self.create_canvas()["id"]
@@ -409,6 +427,7 @@ class GatewayTests(unittest.TestCase):
         status, _, _ = self.gateway.handle("POST", "/api/canvases", b'{"clientRequestId":"new-canvas-request"}')
         self.assertEqual(status, 503)
         self.assertFalse(self.gateway.store.directory.exists())
+        self.client.responses[("GET", "/api/canvases")] = {"canvases": [{"id": "default"}], "defaultCanvasId": "default"}
         _, _, raw = self.gateway.handle("GET", "/api/canvases")
         self.assertEqual([item["id"] for item in json.loads(raw)["canvases"]], ["default"])
 
@@ -669,6 +688,19 @@ class HttpGuardTests(unittest.TestCase):
         self.assertEqual(data, b"<svg/>")
         self.assertEqual(headers["Content-Disposition"], "attachment")
         self.assertIn("sandbox", headers["Content-Security-Policy"])
+
+    def test_paired_media_preserves_ranges_and_head_length(self):
+        path = "/media/11111111-1111-4111-8111-111111111111.mp4"
+        paired = {"Cookie": self.cookie()}
+        remote = {"content-type": "video/mp4", "accept-ranges": "bytes", "content-range": "bytes 2-4/10"}
+        with mock.patch.object(self.gateway.client, "raw_request", return_value=(206, remote, b"234")) as upstream:
+            status, headers, data = self.call("GET", path, {**paired, "Range": "bytes=2-4"})
+            self.assertEqual((status, headers["content-range"], data), (206, "bytes 2-4/10", b"234"))
+            self.assertEqual(upstream.call_args.kwargs["byte_range"], "bytes=2-4")
+        with mock.patch.object(self.gateway.client, "raw_request", return_value=(200, {**remote, "content-length": "10"}, b"")):
+            status, headers, data = self.call("HEAD", path, paired)
+            self.assertEqual((status, headers["Content-Length"], data), (200, "10", b""))
+        self.assertEqual(self.call("HEAD", path)[0], 403)
 
     def test_stale_browser_account_cannot_log_out_current_account(self):
         status, _, _ = self.call("POST", "/api/auth/logout", {

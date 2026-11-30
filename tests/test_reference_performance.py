@@ -75,7 +75,7 @@ class ChannelClient:
                 return 200, {"content-type": "image/png"}, self.shared["media"]
             if method == "GET" and path == "/api/assets":
                 result = list(self.shared["assets"])
-            elif method == "GET" and path == "/api/jobs":
+            elif method == "GET" and path == "/api/jobs?scope=all":
                 result = list(self.shared["jobs"])
             elif method == "POST" and path == "/api/generate":
                 result = {"id": "new-job", "assetIds": [], "status": "queued", **value}
@@ -142,14 +142,14 @@ class ReferencePerformanceTests(unittest.TestCase):
         with self.client.shared["lock"]:
             return [call for call in self.client.shared["calls"] if call[2:4] == (method, path)]
 
-    def block_remote(self, path):
-        self.client.shared["block_path"] = path
+    def block_remote(self, path, upstream=None):
+        self.client.shared["block_path"] = upstream or path
         future = self.pool.submit(self.request, "GET", path)
         self.assertTrue(self.client.shared["entered"].wait(3), "Fake remote request did not start")
         return future
 
     def test_local_events_state_selection_and_static_do_not_wait_for_remote_io(self):
-        remote = self.block_remote("/api/jobs")
+        remote = self.block_remote("/api/jobs", "/api/jobs?scope=all")
         self.gateway.push("status", message="local-event")
         for method, path, value in (
             ("GET", "/krita/events?after=0", None),
@@ -243,13 +243,13 @@ class ReferencePerformanceTests(unittest.TestCase):
         self.assertEqual(len(self.remote_calls("GET", "/api/assets")), 1)
 
     def test_capture_is_independent_of_a_slow_polling_channel(self):
-        remote = self.block_remote("/api/jobs")
+        remote = self.block_remote("/api/jobs", "/api/jobs?scope=all")
         capture = self.pool.submit(self.gateway.capture, "selection")
         capture.result(timeout=2)
         self.assertFalse(remote.done())
         self.assertEqual(len(self.client.shared["uploads"]), 1)
         upload_channel = self.client.shared["uploads"][0][0]
-        polling_channel = self.remote_calls("GET", "/api/jobs")[0][0]
+        polling_channel = self.remote_calls("GET", "/api/jobs?scope=all")[0][0]
         self.assertNotEqual(upload_channel, polling_channel)
         self.client.shared["release"].set()
         remote.result(timeout=3)

@@ -25,6 +25,8 @@ from urllib.parse import urlsplit, unquote, parse_qs, urlencode, urlunsplit
 MAX_BODY = 40 * 1024 * 1024
 ID = r"[A-Za-z0-9_-]{1,150}"
 CANVAS_ID = r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"
+CANVAS_PATH = r"/api/canvases/(?:default|" + CANVAS_ID + r")"
+BINARY_MEDIA = re.compile(r"/media/" + CANVAS_ID + r"\.(?:mp4|mp3|wav|glb)")
 
 
 def _canvas_id(value):
@@ -186,6 +188,7 @@ class MoriGateway:
         self.token = secrets.token_urlsafe(32)
         self.lock = threading.RLock()
         self.session_lock = threading.RLock()
+        self.canvas_lock = threading.Lock()
         self.events = []
         self.event_seq = 0
         self.selected_asset = None
@@ -234,6 +237,9 @@ class MoriGateway:
             def do_GET(self):
                 self._serve()
 
+            def do_HEAD(self):
+                self._serve()
+
             def do_POST(self):
                 self._serve()
 
@@ -246,10 +252,10 @@ class MoriGateway:
             def do_PATCH(self):
                 self._serve()
 
-            def _send(self, status, body=b"", content_type="application/json; charset=utf-8", extra=None):
+            def _send(self, status, body=b"", content_type="application/json; charset=utf-8", extra=None, length=None):
                 self.send_response(status)
                 self.send_header("Content-Type", content_type)
-                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Content-Length", str(len(body) if length is None else length))
                 self.send_header("Cache-Control", "no-store")
                 self.send_header("X-Content-Type-Options", "nosniff")
                 self.send_header("Referrer-Policy", "no-referrer")
@@ -260,7 +266,7 @@ class MoriGateway:
                 for key, value in (extra or {}).items():
                     self.send_header(key, value)
                 self.end_headers()
-                if body:
+                if body and self.command != "HEAD":
                     self.wfile.write(body)
 
             def _json(self, value, status=200, extra=None):
@@ -287,7 +293,7 @@ class MoriGateway:
                         raise GatewayError("插件连接已失效，请在 Krita 面板重新连接。", 403)
                     origin = self.headers.get("Origin")
                     if ((origin and origin != gateway.origin) or
-                            (self.command != "GET" and origin != gateway.origin)):
+                            (self.command not in ("GET", "HEAD") and origin != gateway.origin)):
                         raise GatewayError("请求来源无效", 403)
                     if self.headers.get("Sec-Fetch-Site") in ("cross-site",):
                         raise GatewayError("请求来源无效", 403)
@@ -296,13 +302,26 @@ class MoriGateway:
                         length = int(raw_length)
                     except ValueError:
                         raise GatewayError("请求大小无效")
-                    if length < 0 or length > MAX_BODY or self.headers.get("Transfer-Encoding"):
+                    limit = MAX_BODY
+                    if self.command == "POST":
+                        limit = getattr(gateway.client, "media_upload_limits", {}).get(route.path, limit)
+                    if length < 0 or length > limit or self.headers.get("Transfer-Encoding"):
+                        self.close_connection = True
                         raise GatewayError("请求过大", 413)
+                    if length > MAX_BODY:
+                        with gateway.session_lock:
+                            gateway._sync_identity()
+                            gateway._authorize(route.path, self.headers.get("X-Mori-User"), True, self.command)
                     payload = self.rfile.read(length) if length else None
                     status, headers, data = gateway.handle(self.command, self.path, payload,
                         browser_user=self.headers.get("X-Mori-User"), enforce_user=True,
-                        browser_canvas=self.headers.get("X-Mori-Canvas"))
-                    self._send(status, data, headers.get("content-type", "application/json; charset=utf-8"))
+                        browser_canvas=self.headers.get("X-Mori-Canvas"), byte_range=self.headers.get("Range"))
+                    media = BINARY_MEDIA.fullmatch(route.path)
+                    extra = {key: headers[key] for key in ("content-range", "accept-ranges", "content-disposition")
+                             if media and key in headers}
+                    head_length = headers.get("content-length") if media and self.command == "HEAD" else None
+                    self._send(status, data, headers.get("content-type", "application/json; charset=utf-8"),
+                               extra, head_length)
                 except (BrokenPipeError, ConnectionResetError):
                     return
                 except Exception as error:
@@ -654,7 +673,8 @@ class MoriGateway:
         if protected and not public_image and enforce_user and (browser_user or None) != (self.client.user_id or None):
             raise GatewayError("账号会话已改变，请刷新插件画布后继续。", 401)
 
-    def handle(self, method, path, body=None, browser_user=None, enforce_user=False, browser_canvas=None):
+    def handle(self, method, path, body=None, browser_user=None, enforce_user=False, browser_canvas=None,
+               byte_range=None):
         route = urlsplit(path)
         pathname = route.path
         canvas_id = _canvas_id(browser_canvas)
@@ -676,11 +696,13 @@ class MoriGateway:
             self._sync_identity()
             self._authorize(pathname, browser_user, enforce_user, method)
             self._validate_remote(method, pathname)
-            if method == "GET" and pathname.startswith("/media/"):
+            binary = BINARY_MEDIA.fullmatch(pathname)
+            if method == "GET" and pathname.startswith("/media/") and not binary and not route.query:
                 cached = self._get_media(path)
                 if cached:
                     return 200, {"content-type": cached[0]}, cached[1]
-            value = json.loads(body or b"{}") if body else {}
+            # Large video/model JSON uploads are opaque to the native plugin.
+            value = json.loads(body) if body and pathname not in ("/api/video/assets", "/api/3d/assets") else {}
             tracked = self._tracking_request(method, pathname, value)
             epoch = self.epoch
             if pathname.startswith("/api/auth/"):
@@ -690,13 +712,22 @@ class MoriGateway:
                 return self._remote(self.client, method, path, body, value, tracked, epoch, canvas_id)
             client = self._channel(canvas_id)
         cacheable = method == "GET" and pathname in ("/api/assets", "/api/jobs", "/api/assistant/commands")
-        if pathname == "/api/canvases" and method == "GET":
-            self._migrate_legacy(client, epoch)
+        if pathname in ("/api/canvases", "/api/state") or pathname.startswith("/api/canvases/"):
+            # Keep a delayed list/state response from granting local access again after a delete.
+            with self.canvas_lock:
+                if pathname == "/api/canvases" and method == "GET" and not route.query:
+                    self._migrate_legacy(client, epoch)
+                return self._remote(client, method, path, body, value, tracked, epoch, canvas_id)
         if cacheable:
             return self._read_once(client, method, path, body, value, tracked, epoch, canvas_id)
-        return self._remote(client, method, path, body, value, tracked, epoch, canvas_id)
+        return self._remote(client, method, path, body, value, tracked, epoch, canvas_id,
+                            byte_range=byte_range if binary else None)
 
     def _validate_remote(self, method, pathname):
+        if BINARY_MEDIA.fullmatch(pathname) and method in ("GET", "HEAD"):
+            return
+        if method == "HEAD":
+            raise GatewayError("请求方式无效", 405)
         canvas_methods = {"/api/state": ("GET", "PUT"), "/api/canvases": ("GET", "POST")}
         if pathname in canvas_methods:
             if method not in canvas_methods[pathname]:
@@ -707,6 +738,14 @@ class MoriGateway:
         # New website actions retain explicit methods. This does not open an
         # unrestricted proxy to administration or future server endpoints.
         new_routes = (
+            (CANVAS_PATH, ("DELETE",)),
+            (CANVAS_PATH + r"/restore", ("POST",)),
+            (r"/api/account/(?:profile|preferences)", ("PATCH",)),
+            (r"/api/tools", ("GET",)),
+            (r"/api/video/(?:config|jobs)", ("GET",)),
+            (r"/api/video/(?:generate|assets)", ("POST",)),
+            (r"/api/video/jobs/" + CANVAS_ID + r"/(?:cancel|resume)", ("POST",)),
+            (r"/api/3d/(?:quote|generate|assets)", ("POST",)),
             (r"/api/community(?:/mine)?", ("GET",)),
             (r"/api/community/items/" + ID, ("GET",)),
             (r"/api/community/items/" + CANVAS_ID + r"/media/a[0-9]+", ("GET",)),
@@ -715,9 +754,9 @@ class MoriGateway:
             (r"/api/community/items/" + ID + r"/(?:tool-preview|run)", ("POST",)),
             (r"/api/aesthetic/styles/" + ID + r"/(?:build|copy)", ("POST",)),
             (r"/api/tool-library/capabilities", ("GET",)),
-            (r"/api/tool-library/(?:cmf-analysis|design-analysis)", ("POST",)),
-            (r"/api/tool-library/(?:cmf-analysis|design-analysis)/" + CANVAS_ID, ("GET",)),
-            (r"/api/tool-library/(?:cmf-analysis|design-analysis)/" + CANVAS_ID + r"/cancel", ("POST",)),
+            (r"/api/tool-library/(?:cmf-analysis|cmf-region-analysis|design-analysis)", ("POST",)),
+            (r"/api/tool-library/(?:cmf-analysis|cmf-region-analysis|design-analysis)/" + CANVAS_ID, ("GET",)),
+            (r"/api/tool-library/(?:cmf-analysis|cmf-region-analysis|design-analysis)/" + CANVAS_ID + r"/cancel", ("POST",)),
             (r"/api/tool-library/preview", ("POST",)),
             (r"/api/tool-library/drafts/" + ID + r"/restore", ("POST",)),
             (r"/api/tool-library/tools/" + ID + r"/preview", ("POST",)),
@@ -761,7 +800,7 @@ class MoriGateway:
                 self.read_pending.pop(key, None)
                 event.set()
 
-    def _remote(self, client, method, path, body, value, tracked, epoch, canvas_id="default"):
+    def _remote(self, client, method, path, body, value, tracked, epoch, canvas_id="default", *, byte_range=None):
         pathname = urlsplit(path).path
         remote_path = path
         # Keep watching accepted jobs from other plugin canvases after a page
@@ -774,13 +813,15 @@ class MoriGateway:
             query["scope"] = ["all"]
             remote_path = urlunsplit(("", "", parts.path, urlencode(query, doseq=True), ""))
         status, headers, data = client.raw_request(method, remote_path, body=body,
-                                                   content_type="application/json" if body else None)
+                                                   content_type="application/json" if body else None,
+                                                   **({"byte_range": byte_range} if byte_range is not None else {}))
         with self.session_lock:
             self._sync_identity()
             if self.epoch != epoch and not pathname.startswith('/api/auth/'):
                 raise GatewayError("账号会话已改变，已忽略旧请求的响应。", 401)
-            if "application/json" not in headers.get("content-type", ""):
-                if status == 200 and pathname.startswith("/media/"):
+            if method == "HEAD" or "application/json" not in headers.get("content-type", ""):
+                if (method == "GET" and status == 200 and pathname.startswith("/media/") and
+                        not BINARY_MEDIA.fullmatch(pathname) and not urlsplit(path).query):
                     self._cache_media(path, data, headers.get("content-type", "image/png"), self.epoch)
                 return status, headers, data
             result = json.loads(data)
@@ -811,11 +852,9 @@ class MoriGateway:
                         result["profile"]["passwordSetupOnWeb"] = True
                 # The server scopes commands to the cloud canvas. Filtering by
                 # local jobs would hide changes made in the website.
-                if pathname == "/api/canvases" and isinstance(result, dict):
-                    identifiers = result.get("canvases", []) if method == "GET" else [result]
-                    with self.lock:
-                        self.cloud_canvas_ids.update(_canvas_id(item["id"]) for item in identifiers)
-                if pathname == "/api/state" and method == "GET" and isinstance(result, dict):
+                if isinstance(result, dict) and (pathname == "/api/canvases" or pathname.startswith("/api/canvases/")):
+                    self._observe_canvas_library(method, path, result)
+                elif pathname == "/api/state" and method == "GET" and isinstance(result, dict):
                     with self.lock:
                         self.cloud_canvas_ids.add(canvas_id)
                 if pathname in ("/api/auth/session", "/api/auth/login", "/api/auth/register", "/api/auth/logout"):
@@ -824,6 +863,26 @@ class MoriGateway:
                 if all_jobs and not wants_all and isinstance(result, list):
                     result = [job for job in result if job.get("canvasId", "default") == canvas_id]
             return self._json(result, status)
+
+    def _observe_canvas_library(self, method, path, result):
+        with self.lock:
+            if method == "POST":  # Create and restore both return the live canvas summary.
+                self.cloud_canvas_ids.add(_canvas_id(result["id"]))
+                return
+            if method == "DELETE":
+                self.cloud_canvas_ids.discard(_canvas_id(result["canvas"]["id"]))
+                fallback = _canvas_id(result["nextCanvasId"])
+            else:
+                ids = {_canvas_id(item["id"]) for item in result["canvases"]}
+                if parse_qs(urlsplit(path).query).get("view") == ["trash"]:
+                    self.cloud_canvas_ids.difference_update(ids)
+                else:
+                    self.cloud_canvas_ids = ids
+                fallback = _canvas_id(result.get("defaultCanvasId"))
+            self.cloud_canvas_ids.add(fallback)
+            if self.active_canvas not in self.cloud_canvas_ids:
+                self.active_canvas = fallback
+                self.selected_asset = None
 
     def _assert_cloud_canvas(self, canvas_id):
         if canvas_id not in self.cloud_canvas_ids:

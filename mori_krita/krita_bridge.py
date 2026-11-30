@@ -538,8 +538,11 @@ class KritaBridge:
         document = app.activeDocument()
         if document is None:
             return None
-        if source == "auto":
-            source, selection, node, bounds = self._detect_context(document)
+        if source in ("auto", "layer"):
+            # Placement needs a destination, even when the active layer is empty.
+            # Explicit layer placement ignores selections and can use the document bounds.
+            selection = None if source == "layer" else _UNSET
+            source, selection, node, bounds = self._detect_context(document, selection=selection)
             return self._target(document, source, selection=selection, node=node, layer_bounds=bounds,
                                 selection_rect=bounds if source == "selection" else _UNSET)
         return self._target(document, source)
@@ -595,6 +598,8 @@ class KritaBridge:
             bounds = node.bounds() if layer_bounds is _UNSET else layer_bounds
             x, y, width, height = clip_rect(bounds.x(), bounds.y(), bounds.width(),
                                            bounds.height(), width, height)
+            if width <= 0 or height <= 0:
+                raise BridgeError("当前图层在画布范围内没有像素。请选择有内容的图层，或切换到「整个画布」后发送。")
         _validate_size(width, height)
         return Target(self._register(document), x, y, width, height, source,
                       self._document_name(document), node.uniqueId().toString() if node else "", mask)
@@ -623,7 +628,7 @@ class KritaBridge:
             selection = document.selection()
         selection_ms = (perf_counter() - selection_started) * 1000
         fallback = False
-        if source == "layer":
+        if source == "layer" and node is not None:
             fallback = (node.colorModel(), node.colorDepth(), node.colorProfile()) != ("RGBA", "U8", SRGB_PROFILE)
         wait_started = perf_counter()
         locked = False
