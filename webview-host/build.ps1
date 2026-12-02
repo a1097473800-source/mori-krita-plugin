@@ -34,5 +34,5 @@ $files = foreach ($name in @('MoriWebHost.exe','Microsoft.Web.WebView2.Core.dll'
     [ordered]@{name=$name;size=(Get-Item -LiteralPath $file).Length;sha256=(Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant()}
 }
 $release = [ordered]@{schemaVersion=1;hostVersion=$version;shutdownProtocol=2;files=@($files)}
-[IO.File]::WriteAllText((Join-Path $destination 'host-release.json'), ($release | ConvertTo-Json -Depth 5), [Text.UTF8Encoding]::new($false))
+[IO.File]::WriteAllText((Join-Path $destination 'host-release.json'), (($release | ConvertTo-Json -Depth 5).Replace("`r`n", "`n") + "`n"), [Text.UTF8Encoding]::new($false))
 Write-Output "WebView2 宿主已构建：$destination"

@@ -10,7 +10,7 @@
 *.woff2 binary
 
 # Generated releases are verified byte-for-byte by the installer.
-mori_krita/web/** -text
+mori_krita/web/** -text whitespace=cr-at-eol
 mori_krita/webview-host/** -text
 bundle/templates/** -text whitespace=cr-at-eol
 bundle/templates/**/*.kra binary

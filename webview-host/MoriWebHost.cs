@@ -339,18 +339,19 @@ internal sealed class HostForm : Form
         {
             if (!BrowserPolicy.CanOpenExternal(value, true))
             {
-                // Commerce links are configured by the server. Match the actual
-                // purchase button on our local page instead of trusting a whole
-                // shopping domain or enabling arbitrary external navigation.
+                // Match configured purchase and guide anchors on our current
+                // local page without granting their domains embedded access.
                 CoreWebView2 core = coreView;
                 string documentNonce = navigationNonce;
                 if (core == null || !SameOrigin(core.Source)) return;
                 string result = await core.ExecuteScriptAsync(
-                    "(function(){var a=document.querySelector('a.personal-purchase-button[href],section[aria-label=\"兑换码兑换\"] a.mori-credit-text-button[target=\"_blank\"][href]');return a?a.href:null;})();");
+                    "(function(){var a=document.querySelector('a.personal-purchase-button[href],section[aria-label=\"兑换码兑换\"] a.mori-credit-text-button[target=\"_blank\"][href]'),g=document.querySelector('.mcp-main-footer a[data-mori-agent-guide][href]');return [a?a.href:null,g?g.href:null];})();");
                 if (!BrowserAvailable || coreView != core || navigationNonce != documentNonce
                     || !SameOrigin(core.Source)) return;
-                string purchaseUrl = Program.Json.Deserialize<string>(result);
-                if (!BrowserPolicy.CanOpenPurchaseLink(value, true, purchaseUrl))
+                string[] links = Program.Json.Deserialize<string[]>(result);
+                if (links == null || links.Length != 2
+                    || (!BrowserPolicy.CanOpenPurchaseLink(value, true, links[0])
+                        && !BrowserPolicy.CanOpenAgentGuide(value, true, links[1])))
                 {
                     Program.Send("notice", "此链接暂不支持在插件中打开，请使用浏览器访问。");
                     return;
@@ -666,6 +667,23 @@ internal sealed class HostForm : Form
 internal static class BrowserPolicy
 {
     internal const long MaxDownloadBytes = 256L * 1024L * 1024L;
+    private static readonly string[] AgentDocumentation = {
+        "https://open.workbuddy.cn/docs/connector",
+        "https://developers.openai.com/codex/mcp",
+        "https://www.kimi.com/code/docs/kimi-code-cli/customization/mcp.html",
+        "https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/mcp/mcp-client/README.md",
+        "https://github.com/deepseek-ai/deepseek-harness/tree/master/packages/experimental/client-ui-connectors",
+        "https://code.claude.com/docs/en/mcp",
+        "https://qwenlm.github.io/qwen-code-docs/en/developers/tools/mcp-server/",
+        "https://cursor.com/docs/context/mcp",
+        "https://www.codebuddy.ai/docs/zh/ide/User-guide/MCP",
+        "https://docs.trae.ai/ide/model-context-protocol",
+        "https://geminicli.com/docs/tools/mcp-server/",
+        "https://opencode.ai/docs/mcp-servers/",
+        "https://docs.cline.bot/mcp/mcp-overview",
+        "https://docs.openclaw.ai/tools/mcp",
+        "https://hermes-agent.nousresearch.com/docs/user-guide/features/mcp"
+    };
 
     internal static bool SameOrigin(string value, string origin)
     {
@@ -701,7 +719,17 @@ internal static class BrowserPolicy
                  && String.IsNullOrEmpty(uri.Query)
                  && Regex.IsMatch(uri.AbsolutePath, @"^/pin/[0-9]{1,30}/?$"))
                 || (uri.Host.Equals("sub2api.izhe.top", StringComparison.OrdinalIgnoreCase)
-                    && uri.AbsolutePath == "/register" && uri.Query == "?aff=YD38MU9RTR3K"));
+                    && uri.AbsolutePath == "/register" && uri.Query == "?aff=YD38MU9RTR3K")
+                || (String.IsNullOrEmpty(uri.Query) && Array.IndexOf(AgentDocumentation, uri.AbsoluteUri) >= 0));
+    }
+
+    internal static bool CanOpenAgentGuide(string value, bool userInitiated, string guideUrl)
+    {
+        Uri uri;
+        return CanOpenPurchaseLink(value, userInitiated, guideUrl)
+            && Uri.TryCreate(value, UriKind.Absolute, out uri)
+            && uri.AbsolutePath == "/cli/guide.html"
+            && String.IsNullOrEmpty(uri.Query) && String.IsNullOrEmpty(uri.Fragment);
     }
 
     internal static bool CanOpenPurchaseLink(string value, bool userInitiated, string purchaseUrl)
@@ -720,7 +748,7 @@ internal static class BrowserPolicy
         Uri uri;
         return LocalBlob(value, origin) || SameOrigin(value, origin)
             && Uri.TryCreate(value, UriKind.Absolute, out uri)
-            && Regex.IsMatch(uri.AbsolutePath, @"^/media/[a-f0-9-]+\.(?:png|jpg|webp)$");
+            && Regex.IsMatch(uri.AbsolutePath, @"^/media/[a-f0-9-]+\.(?:png|jpg|webp|gif|svg|mp4|mp3|wav|glb)$");
     }
 
     internal static string DownloadName(string proposed)
@@ -730,7 +758,7 @@ internal static class BrowserPolicy
         try { name = Path.GetFileName(proposed); }
         catch (ArgumentException) { return null; }
         string extension = Path.GetExtension(name).ToLowerInvariant();
-        if (!Regex.IsMatch(extension, @"^\.(?:png|jpg|jpeg|webp|svg|psd|zip|json)$")) return null;
+        if (!Regex.IsMatch(extension, @"^\.(?:png|jpg|jpeg|webp|gif|svg|psd|zip|json|mp4|mp3|wav|glb)$")) return null;
         string stem = Path.GetFileNameWithoutExtension(name);
         foreach (char invalid in Path.GetInvalidFileNameChars()) stem = stem.Replace(invalid, '_');
         stem = stem.Trim().TrimEnd('.', ' ');

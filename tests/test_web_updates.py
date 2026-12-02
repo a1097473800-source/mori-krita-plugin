@@ -196,6 +196,53 @@ class WebUpdateTests(unittest.TestCase):
             self.publish(meta={**metadata("20261120-browser-invalid", "0.4.12"), "canvasSyncVersion": 1, "browserLoginVersion": value})
             self.assertFalse(manager.check().updated)
 
+    def agent_manager(self):
+        meta = {**metadata("20261201-agent-bundled", "0.4.20"), "canvasSyncVersion": 1,
+                "browserLoginVersion": 1, "agentConnectionVersion": 1}
+        (self.bundled / "ui-release.json").write_text(json.dumps(meta))
+        return updates.WebUpdateManager(self.url, self.bundled, self.root / "cache", "0.4.20")
+
+    def test_old_agentless_cache_and_channel_cannot_hide_new_plugin_features(self):
+        self.publish(meta={**metadata("20261130-previous", "0.3.7"),
+                           "canvasSyncVersion": 1, "browserLoginVersion": 1})
+        old = self.manager.check().release
+        pointer = (self.manager.cache_root / "current.json").read_bytes()
+        manager = self.agent_manager()
+        self.assertEqual(manager.selected().root, self.bundled)
+        before = len(self.requests)
+        result = manager.check()
+        self.assertEqual(result.release.root, self.bundled)
+        self.assertIn("Agent", result.message)
+        self.assertEqual(len(self.requests), before + 1)
+        self.assertEqual((manager.cache_root / "current.json").read_bytes(), pointer)
+        self.assertTrue(old.root.is_dir())
+
+    def test_agent_contract_survives_download_reopen_and_validates_cached_metadata(self):
+        manager = self.agent_manager()
+        meta = {**metadata("20261202-agent-update", "0.4.20"), "canvasSyncVersion": 1,
+                "browserLoginVersion": 1, "agentConnectionVersion": 1}
+        self.publish(meta=meta)
+        result = manager.check()
+        self.assertTrue(result.updated)
+        self.assertEqual(self.agent_manager().selected(), result.release)
+        pointer_path = manager.cache_root / "current.json"
+        pointer = json.loads(pointer_path.read_bytes())
+        self.assertEqual(pointer["agentConnectionVersion"], 1)
+        pointer["agentConnectionVersion"] = 2
+        pointer_path.write_text(json.dumps(pointer))
+        self.assertEqual(manager.selected().root, self.bundled)
+
+    def test_agent_manifest_cannot_claim_missing_or_invalid_bundle_contract(self):
+        manager = self.agent_manager()
+        meta = {**metadata("20261202-agent-mismatch", "0.4.20"),
+                "canvasSyncVersion": 1, "browserLoginVersion": 1}
+        self.publish(payload=bundle(meta), meta={**meta, "agentConnectionVersion": 1})
+        self.assertFalse(manager.check().updated)
+        self.assertFalse((manager.cache_root / "current.json").exists())
+        for value in (True, -1, "1"):
+            self.publish(meta={**meta, "agentConnectionVersion": value})
+            self.assertFalse(manager.check().updated)
+
     def test_missing_channel_uses_bundled(self):
         result = self.manager.check()
         self.assertEqual(result.release.root, self.bundled)

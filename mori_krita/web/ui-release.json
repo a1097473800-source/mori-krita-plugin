@@ -1,9 +1,10 @@
 {
   "schemaVersion": 1,
-  "uiVersion": "20261130-661d819c6be7-5d6ba5d0bf95",
-  "bridgeMinVersion": "0.4.19",
+  "uiVersion": "20261201-6568e1f31678-1fca60110f5b",
+  "bridgeMinVersion": "0.4.20",
   "canvasSyncVersion": 1,
   "browserLoginVersion": 1,
-  "sourceCommit": "661d819c6be7",
-  "sourceDigest": "5d6ba5d0bf95ce36ba1670fd21c66cf74f976cb88b81a161ae8f993a47632f9f"
+  "agentConnectionVersion": 1,
+  "sourceCommit": "6568e1f31678",
+  "sourceDigest": "1fca60110f5b5953f847e1eda00337d0aebc93e1a4cc743c3f3d2d224ff94b28"
 }

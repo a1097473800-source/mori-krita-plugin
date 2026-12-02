@@ -1,8 +1,11 @@
 {
-  "websiteSourceCommit": "661d819c6be78ebce3a93b4634f0ca264eef5229",
-  "uiBundleSha256": "172e77664e977a22c321477ce93128d2c09717585551ba5a512741c0ec5cc46c",
-  "uiVersion": "20261130-661d819c6be7-5d6ba5d0bf95",
-  "bridgeMinVersion": "0.4.19",
+  "websiteSourceCommit": "6568e1f31678",
+  "uiBundleSha256": "16b34e02fd4ea703cde26a1e5c16999d062f376761dca4c29302e4615485d1f8",
+  "uiVersion": "20261201-6568e1f31678-1fca60110f5b",
+  "sourceDigest": "1fca60110f5b5953f847e1eda00337d0aebc93e1a4cc743c3f3d2d224ff94b28",
+  "adapterSha256": "558e8045b089182ff3bd4568e0ed9ea157c3353874ac40d46e5b1e01016c2e28",
+  "bridgeMinVersion": "0.4.20",
   "canvasSyncVersion": 1,
-  "browserLoginVersion": 1
+  "browserLoginVersion": 1,
+  "agentConnectionVersion": 1
 }

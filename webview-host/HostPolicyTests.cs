@@ -42,6 +42,18 @@ internal static class HostPolicyTests
             const string apiService = "https://sub2api.izhe.top/register?aff=YD38MU9RTR3K";
             Check(BrowserPolicy.CanOpenExternal(apiService, true), "user-selected API registration link");
             Check(!BrowserPolicy.CanOpenExternal(apiService, false), "scripted API popup blocked");
+            const string agentDocs = "https://developers.openai.com/codex/mcp";
+            Check(BrowserPolicy.CanOpenExternal(agentDocs, true), "Agent documentation opens externally");
+            Check(!BrowserPolicy.CanOpenExternal(agentDocs, false), "scripted documentation popup blocked");
+            foreach (string url in new[] { agentDocs + "?token=secret", agentDocs + "#extra", agentDocs + "/other", agentDocs.Replace("developers.openai.com", "developers.openai.com.evil.invalid"), "https://github.com/deepseek-ai/other" })
+                Check(!BrowserPolicy.CanOpenExternal(url, true), "unreviewed documentation URL blocked " + url);
+            const string agentGuide = "https://mori.example.com/cli/guide.html";
+            Check(BrowserPolicy.CanOpenAgentGuide(agentGuide, true, agentGuide), "configured Mori tutorial opens externally");
+            Check(!BrowserPolicy.CanOpenAgentGuide(agentGuide, false, agentGuide), "scripted Mori tutorial blocked");
+            Check(!BrowserPolicy.CanOpenAgentGuide(agentGuide, true, null), "tutorial requires current anchor");
+            Check(!BrowserPolicy.CanOpenAgentGuide(agentGuide, true, "https://other.example.com/cli/guide.html"), "tutorial requires exact configured origin");
+            foreach (string url in new[] { agentGuide + "?token=secret", agentGuide + "#extra", agentGuide.Replace("guide.html", "install.ps1"), "https://localhost/cli/guide.html" })
+                Check(!BrowserPolicy.CanOpenAgentGuide(url, true, url), "invalid Mori tutorial blocked " + url);
             foreach (string url in new[] { apiService.Replace("https:", "http:"), apiService.Replace("sub2api.izhe.top", "sub2api.izhe.top.evil.invalid"), apiService.Replace("sub2api.izhe.top", "user:pass@sub2api.izhe.top"), apiService.Replace("sub2api.izhe.top", "sub2api.izhe.top:444"), apiService + "&token=secret", apiService + "#extra", "https://sub2api.izhe.top/", "https://sub2api.izhe.top/register", "https://sub2api.izhe.top/register?aff=OTHER" })
                 Check(!BrowserPolicy.CanOpenExternal(url, true), "blocked noncanonical API link " + url);
             foreach (string url in new[] { "http://www.pinterest.com/pin/123/", "https://www.pinterest.com.evil.invalid/pin/123/", "https://www.pinterest.com:444/pin/123/", "https://user:pass@www.pinterest.com/pin/123/", "https://www.pinterest.com/", pin + "?token=secret", pin + "#extra", "file:///C:/Windows/notepad.exe", "javascript:alert(1)", "https://127.0.0.1/pin/123/" })
@@ -61,10 +73,12 @@ internal static class HostPolicyTests
             Check(BrowserPolicy.LocalBlob(blob, origin), "own blob");
             Check(BrowserPolicy.CanDownload(blob, origin), "local exported blob");
             Check(BrowserPolicy.CanDownload(origin + "/media/a123-1234.png", origin), "local original download");
+            foreach (string extension in new[] { "mp4", "mp3", "wav", "glb", "svg", "gif" })
+                Check(BrowserPolicy.CanDownload(origin + "/media/a123-1234." + extension, origin), "local media download " + extension);
             foreach (string url in new[] { blob.Replace("45678", "45679"), blob + "?secret", "blob:" + origin + "/not-a-uuid", image, pin, origin + "/api/state", origin + "/media/file.exe", "data:application/octet-stream;base64,AA", "file:///C:/secret" })
                 Check(!BrowserPolicy.CanDownload(url, origin), "blocked download URL " + url);
 
-            foreach (string name in new[] { "红色产品.png", "产品.psd", "图层.zip", "画布.mori.json", "彩色描摹.svg", "photo.jpeg", "photo.webp" })
+            foreach (string name in new[] { "红色产品.png", "产品.psd", "图层.zip", "画布.mori.json", "彩色描摹.svg", "photo.jpeg", "photo.webp", "动画.gif", "视频.mp4", "参考音频.mp3", "音频.wav", "模型.glb" })
                 Check(BrowserPolicy.DownloadName(name) == name, "valid export filename " + name);
             Check(BrowserPolicy.DownloadName("C:\\temp\\产品.png") == "产品.png", "discard suggested directory");
             Check(BrowserPolicy.DownloadName("CON.png") == "_CON.png", "reserved device filename");

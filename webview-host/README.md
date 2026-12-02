@@ -33,17 +33,22 @@ that exact HTTPS URL, including its configured query and fragment. The document
 identity is checked again after the asynchronous read. This supports configurable
 shops without granting a shopping domain access inside the embedded canvas.
 
-PNG/JPEG/WebP, SVG, PSD, ZIP and project JSON exports use a native save dialog.
+PNG/JPEG/WebP, GIF, SVG, PSD, ZIP, project JSON, MP4, MP3, WAV and GLB exports use a native save dialog.
 The pinned SDK exposes no download `IsUserInitiated` flag, so a top-document
 listener reports trusted pointer or keyboard interactions on buttons and links.
 The host validates that gesture message's source and per-host nonce, then grants
 one export opportunity for 120 seconds. The opportunity is consumed before the
 dialog appears, including if the user cancels. Only blobs belonging to the
-current loopback origin and its `/media/` images can be saved, and no file is
+current loopback origin and its `/media/` images, audio, video and models can be saved, and no file is
 written to a destination without the save dialog's approval. The host never
 opens a downloaded file and caps exports at 256 MiB. Web messages accept no file
 paths, URLs or account data. Permissions and password saving remain disabled.
 Its temporary browser profile is removed by the Python wrapper after shutdown.
+
+Agent documentation links match a reviewed list of exact public URLs. The Mori
+CLI tutorial matches the current configured tutorial anchor and `/cli/guide.html`
+path. Both require a user click and open in the default browser; no external
+script or API resource is enabled inside the embedded workbench.
 
 Teardown starts on form closing, direct disposal, or native handle destruction.
 It marks shutdown before detaching CoreWebView2 events and disposing children.
