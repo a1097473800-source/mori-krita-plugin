@@ -135,12 +135,15 @@ class WebUpdateManager:
         self.bridge_version = bridge_version
         _version(bridge_version)
         self.minimum_canvas_sync = 0
+        self.minimum_bridge = (0, 0, 0)
         self.minimum_browser_login = 0
         self.minimum_agent_connection = 0
         try:
             raw = (self.bundled_root / "ui-release.json").read_bytes()
             if len(raw) <= MAX_MANIFEST_BYTES:
                 meta = _metadata(_json(raw), bridge_version)
+                if _version(meta["bridgeMinVersion"]) >= (0, 4, 21):
+                    self.minimum_bridge = (0, 4, 21)
                 self.minimum_canvas_sync = int(_version(meta["bridgeMinVersion"]) >= (0, 4, 8))
                 self.minimum_canvas_sync = max(self.minimum_canvas_sync, self._canvas_sync(_json(raw)))
                 self.minimum_browser_login = self._browser_login(_json(raw))
@@ -224,6 +227,8 @@ class WebUpdateManager:
         # Minimum native version expresses API compatibility, not UI freshness.
         # Track the cloud-sync contract separately so a newer compatible UI
         # cannot silently remove the synchronization and conflict handling.
+        if _version(metadata["bridgeMinVersion"]) < self.minimum_bridge:
+            raise WebUpdateError("已保留支持新版上传和工作区的内置画布。")
         if self._canvas_sync(value) < self.minimum_canvas_sync:
             raise WebUpdateError("服务器尚未发布匹配的云端同步网页，已保留当前画布；请在更新页查看插件新版本。")
         if self._browser_login(value) < self.minimum_browser_login:

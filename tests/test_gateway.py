@@ -121,6 +121,38 @@ class GatewayTests(unittest.TestCase):
         self.gateway.close()
         self.temp.cleanup()
 
+    def test_canvas_0421_binary_and_workspace(self):
+        identifier = "f23010c1-71d8-4cc4-b00f-40908032fd19"
+        ws = "team:" + identifier
+        with mock.patch.object(self.client, "raw_request", return_value=(200, {"content-type":"application/json"}, b'{}')) as raw:
+            for method, path, mime in [
+                ("POST", "/api/assets", "image/png"),
+                ("PUT", "/api/assets/uploads/" + identifier + "/chunks/1", "application/octet-stream"),
+                ("POST", "/api/video/assets", "video/mp4"),
+                ("POST", "/api/speech/transcribe", "audio/wav"),
+            ]:
+                self.gateway.handle(method, path, PNG, request_headers={
+                    "X-Mori-Workspace": ws, "Content-Type": mime, "X-Mori-Filename": "mori.png"})
+                self.assertEqual(raw.call_args.kwargs["body"], PNG)
+                self.assertEqual(raw.call_args.kwargs["content_type"], mime)
+                self.assertEqual(self.client._canvas_headers["X-Mori-Workspace"], ws)
+            self.gateway.handle("GET", "/api/assets", request_headers={"X-Mori-Workspace": ws})
+            self.gateway.handle("GET", "/api/assets")
+            self.assertEqual(raw.call_count, 6)
+            self.assertEqual(self.client._canvas_headers, {})
+
+    def test_canvas_0421_actions(self):
+        for method, route in [("GET", "prompt-templates"), ("POST", "prompt-nodes/generate"),
+                              ("GET", "favorites"), ("POST", "favorites/toggle"),
+                              ("POST", "assets/dedup"), ("POST", "assets/uploads"),
+                              ("POST", "thumbnails/batch"), ("POST", "tool-library/tools/test/fork"),
+                              ("POST", "community/items/test/style-reference"),
+                              ("GET", "teams"), ("GET", "shares"), ("GET", "comments")]:
+            self.gateway.handle(method, "/api/" + route, browser_user="alice", enforce_user=True)
+            self.assertEqual(self.client.calls[-1][:2], (method, "/api/" + route))
+            with self.assertRaises(GatewayError):
+                self.gateway.handle("DELETE", "/api/" + route)
+
     def test_latest_website_routes_keep_explicit_methods_and_query(self):
         routes = (("GET", "/api/community?kind=style"),
                   ("GET", "/api/community/mine?kind=tool&sourceId=tool-1"),

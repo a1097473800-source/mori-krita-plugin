@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
-  "hostVersion": "0.4.20",
+  "hostVersion": "0.4.21",
   "shutdownProtocol": 2,
   "files": [
     {
       "name": "MoriWebHost.exe",
       "size": 35328,
-      "sha256": "9e608c45efa4b588315f14c6b929d5c1627cf967d85205830bdeb8e496b4e4fa"
+      "sha256": "65667dcfe5e94bec0b0728859f9e2289051f83b281ffeb310e327d0190920128"
     },
     {
       "name": "Microsoft.Web.WebView2.Core.dll",

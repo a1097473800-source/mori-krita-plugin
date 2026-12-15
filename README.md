@@ -1,8 +1,15 @@
-# Mori for Krita 0.4.20
+# Mori for Krita 0.4.21
 
 Windows 版支持在 Krita 内安装插件更新。
 
 ## 本次更新
+
+- 可直接粘贴或选取画布参考图，窄面板会自动换行显示参考和渲染控件。
+- 支持图片和音视频直接上传、大文件分片、缩略图、收藏、提示词模板、社区风格引用及工具复制。
+- 支持团队画布、实时协作和评论。邀请链接及分享链接指向配置的网站。
+- 首次使用语音输入时可按需允许麦克风。插件检查更新时会比较官网和 GitHub 的正式版本。
+
+## 上一版工作台功能
 
 - 同步 Agent 工作台，支持 CLI + Skills 安装、免安装远程 MCP、创建及撤销连接；安装命令和教程指向配置的 Mori 网站。
 - 支持逐部件图层提取、任务查询与取消，以及视频、音频、GLB 模型和 GIF 导出。
@@ -35,14 +42,14 @@ Windows 版支持在 Krita 内安装插件更新。
 
 ## 安装
 
-首次安装可使用现有 `DROWM-Krita-0.4.18-Windows-x64-Setup.exe`，然后安装 0.4.20 小更新包。
-现有完整包包含 Krita 5.3.4.1、Mori 0.4.18、AI Diffusion 1.49.0、Vision Tools 2.2.0 和 WebView2 离线运行组件。
+首次安装请运行 `DROWM-Krita-0.4.21-Windows-x64-Setup.exe`。
+现有完整包包含 Krita 5.3.4.1、Mori 0.4.21、AI Diffusion 1.49.0、Vision Tools 2.2.0 和 WebView2 离线运行组件。
 本地开发版需使用下面的小更新包安装。正式发布更新清单后，插件内的「下载并安装」才会提供此版本。
 
-已安装 Mori 0.3.0–0.4.20 的 Windows 用户可使用小更新包。
+已安装 Mori 0.3.0–0.4.21 的 Windows 用户可使用小更新包。
 
 1. 保存作品，完全退出 Krita。
-2. 完整解压 `Mori-Krita-0.4.20-Compatibility-Update.zip`。
+2. 完整解压 `Mori-Krita-0.4.21-Compatibility-Update.zip`。
 3. 双击「更新已安装插件.cmd」。
 4. 重开 Krita，在「设置 → 更新与版本」核对版本。
 
@@ -54,9 +61,9 @@ Windows 版支持在 Krita 内安装插件更新。
 工作台网页清单：`https://morinet.chat/krita-ui/manifest.json`。
 先发布 GitHub Releases 中的安装文件并校验，再更新官网插件清单。
 
-工作台使用 `bridgeMinVersion: 0.4.20`、`canvasSyncVersion: 1`、`browserLoginVersion: 1` 和 `agentConnectionVersion: 1`。
+工作台使用 `bridgeMinVersion: 0.4.21`、`canvasSyncVersion: 1`、`browserLoginVersion: 1` 和 `agentConnectionVersion: 1`。
 网站工程由独立私有仓库维护，随包网页的源码版本和校验值见 `web-ui/build-reference.json`。
-插件使用 WebView2 宿主 0.4.20；宿主和插件版本独立校验。
+插件使用 WebView2 宿主 0.4.21；宿主和插件版本独立校验。
 
 运行验证：
 

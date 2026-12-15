@@ -1,13 +1,13 @@
 # Windows x64 完整安装器
 
-包含 Krita 5.3.4.1、当前 Mori 原生插件、AI Diffusion 1.47.0、Vision Tools 2.2.0 与微软 WebView2 离线安装组件。只使用干净的发行文件，禁止从正在使用的 Krita 目录收集配置、账号、画布或缓存。
+包含 Krita 5.3.4.1、当前 Mori 原生插件、AI Diffusion 1.49.0、Vision Tools 2.2.0 与微软 WebView2 离线安装组件。只使用干净的发行文件，禁止从正在使用的 Krita 目录收集配置、账号、画布或缓存。
 
 先下载并验证这些官方发行文件：
 
 | 文件 | SHA256 |
 | --- | --- |
 | [krita-x64-5.3.4.1-setup.exe](https://download.kde.org/stable/krita/5.3.4.1/krita-x64-5.3.4.1-setup.exe) | `025523cf1751ff209faf7ecfe1cff851f2cdab64acb8c555b307b349ad56ce8f` |
-| [krita_ai_diffusion-1.47.0.zip](https://github.com/Acly/krita-ai-diffusion/releases/tag/v1.47.0) | `7442d7dcad147e8dbdefcc36728113c9712574e6f22036b02460e218ff859c7e` |
+| [krita_ai_diffusion-1.49.0.zip](https://github.com/Acly/krita-ai-diffusion/releases/tag/v1.49.0) | `a29cadbbdc6d7af06c56ac59615f98c81d974412be5ca0a94fce84a2e4fcebd1` |
 | [krita_vision_tools-windows-x64-2.2.0.zip](https://github.com/Acly/krita-vision-tools/releases/tag/v2.2.0) | `326f736cb45c6503ed5e0d6ebd117be730c284ad5ad5bbb8dbbed1bfc32e6837` |
 
 WebView2 离线组件的来源和摘要见 `prerequisites/manifest.json`，文件须放到该清单对应的位置。构建前确认 Krita 与微软安装文件的 Authenticode 签名有效。用 7-Zip 将官方 Krita 安装文件展开到新的 `stage/Krita/`，保留 `bin/`、`lib/`、`python/`、`share/`、`shellex/`。

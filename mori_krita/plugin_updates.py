@@ -170,18 +170,23 @@ class PluginUpdateManager:
 
     def check(self, cancel=None):
         deadline = time.monotonic() + 12
+        latest = None
         for url, parse in ((self.manifest_url, self._manifest), (LATEST_API, self._github)):
             try:
-                latest = parse(self._read(url, cancel, deadline))
-                available = version_tuple(latest.version) > version_tuple(self.current_version)
-                if available:
-                    message = "发现插件新版本 " + latest.version
-                elif latest.version == self.current_version:
-                    message = "插件已是最新版本。"
-                else:
-                    message = "当前版本较新；公开发布版本为 " + latest.version + "。"
-                return PluginUpdateResult(latest, message, available, True)
+                candidate = parse(self._read(url, cancel, deadline))
+                if latest is None or version_tuple(candidate.version) > version_tuple(latest.version):
+                    latest = candidate
             except Exception:
-                if cancel is not None and cancel.is_set():
-                    return PluginUpdateResult(None, "更新检查已停止。")
-        return PluginUpdateResult(None, "暂时无法检查插件更新，请检查网络后重试；也可打开发布页。")
+                pass
+            if cancel is not None and cancel.is_set():
+                return PluginUpdateResult(None, "更新检查已停止。")
+        if latest is None:
+            return PluginUpdateResult(None, "暂时无法检查插件更新，请检查网络后重试；也可打开发布页。")
+        available = version_tuple(latest.version) > version_tuple(self.current_version)
+        if available:
+            message = "发现插件新版本 " + latest.version
+        elif latest.version == self.current_version:
+            message = "插件已是最新版本。"
+        else:
+            message = "当前版本较新；公开发布版本为 " + latest.version + "。"
+        return PluginUpdateResult(latest, message, available, True)

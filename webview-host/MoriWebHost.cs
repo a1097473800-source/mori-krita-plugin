@@ -540,7 +540,10 @@ internal sealed class HostForm : Form
 
     private void OnPermissionRequested(object sender, CoreWebView2PermissionRequestedEventArgs args)
     {
-        if (BrowserAvailable) args.State = CoreWebView2PermissionState.Deny;
+        if (!BrowserAvailable) return;
+        // Only the local workbench may ask the user to enable voice input.
+        args.State = SameOrigin(args.Uri) && args.PermissionKind == CoreWebView2PermissionKind.Microphone
+            ? CoreWebView2PermissionState.Default : CoreWebView2PermissionState.Deny;
     }
 
     private void OnDownloadStarting(object sender, CoreWebView2DownloadStartingEventArgs args)

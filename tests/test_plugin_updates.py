@@ -72,10 +72,17 @@ class PluginUpdateTests(unittest.TestCase):
         self.assertTrue(result.available)
         self.assertTrue(result.checked)
         self.assertEqual(result.release.version, "0.4.10")
-        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(len(self.requests), 2)
         for path, headers in self.requests:
-            self.assertEqual(path, "/krita-plugin/manifest.json")
+            self.assertIn(path, ("/krita-plugin/manifest.json", "/github/latest"))
             self.assertFalse({h.lower() for h in headers} & {"cookie", "authorization", "x-mori-user"})
+
+    def test_newer_github_release_wins_over_stale_site(self):
+        self.publish("0.4.19")
+        self.github("0.4.21")
+        self.assertEqual(self.manager.check().release.version, "0.4.21")
+        self.publish("0.4.22")
+        self.assertEqual(self.manager.check().release.version, "0.4.22")
 
     def test_missing_first_party_channel_falls_back_to_github(self):
         self.github()

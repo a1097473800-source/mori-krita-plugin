@@ -55,11 +55,22 @@ class RegistrationServer(BaseHTTPRequestHandler):
         else:
             self.reply({"error": "Unknown fixture route"}, 404)
 
+    def do_PUT(self):
+        value = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        self.server.calls.append((self.command, self.path, dict(self.headers), value))
+        if self.path == "/api/state":
+            self.server.states[self.headers.get("X-Mori-User")] = {**value, "revision": 1}
+            self.reply({**value, "revision": 1})
+        else:
+            self.reply({"error": "Unknown fixture route"}, 404)
+
     def do_GET(self):
         self.server.calls.append((self.command, self.path, dict(self.headers), None))
         if self.path == "/api/auth/session":
             user = {"id": "new-user", "name": "Student"} if "registered-session" in self.headers.get("Cookie", "") else None
             self.reply({"enabled": True, "user": user, "providers": {"google": True}})
+        elif self.path == "/api/state":
+            self.reply(self.server.states.get(self.headers.get("X-Mori-User"), {"revision": 0, "name": "New canvas"}))
         elif self.path == "/api/credits":
             self.reply({"balance": {"available": 8}})
         else:
@@ -71,6 +82,7 @@ class RegistrationTests(unittest.TestCase):
     def setUpClass(cls):
         cls.server = ThreadingHTTPServer(("127.0.0.1", 0), RegistrationServer)
         cls.server.calls = []
+        cls.server.states = {}
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
 

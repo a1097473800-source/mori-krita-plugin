@@ -16,6 +16,8 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
+import select
 import threading
 import time
 from datetime import datetime, timezone
@@ -27,6 +29,49 @@ ID = r"[A-Za-z0-9_-]{1,150}"
 CANVAS_ID = r"[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}"
 CANVAS_PATH = r"/api/canvases/(?:default|" + CANVAS_ID + r")"
 BINARY_MEDIA = re.compile(r"/media/" + CANVAS_ID + r"\.(?:mp4|mp3|wav|glb)")
+
+
+SHARE_ID = r"[A-Za-z0-9_-]{24,128}"
+UPLOAD = r"/api/assets/uploads/" + CANVAS_ID
+CHUNK = UPLOAD + r"/chunks/[0-9]{1,6}"
+TEAM = r"/api/teams/" + CANVAS_ID
+PUBLIC_CANVAS = r"/api/share/canvas/" + SHARE_ID
+
+
+def _request_context(path, method, headers):
+    """Keep workspace and upload metadata on the request's own session fork."""
+    scope = {}
+    workspace = headers.get("X-Mori-Workspace", "personal")
+    share = headers.get("X-Mori-Share")
+    if workspace != "personal":
+        if not re.fullmatch("team:" + CANVAS_ID, workspace) or share:
+            raise GatewayError("工作区标识无效")
+        scope["X-Mori-Workspace"] = workspace
+    if share:
+        if not re.fullmatch(SHARE_ID, share):
+            raise GatewayError("分享链接无效")
+        scope["X-Mori-Share"] = share
+    mime = headers.get("Content-Type", "application/json").split(";")[0].strip().lower()
+    types = {"/api/assets": r"image/(?:png|jpe?g|webp|gif|avif)|application/octet-stream",
+             "/api/video/assets": r"video/mp4|audio/(?:mp3|mpeg|wav|x-wav)|application/octet-stream",
+             "/api/speech/transcribe": r"audio/wav"}
+    allowed = types.get(path) if method == "POST" else None
+    if method == "PUT" and re.fullmatch(CHUNK, path):
+        allowed = r"application/octet-stream"
+    if allowed and mime != "application/json":
+        if not re.fullmatch(allowed, mime):
+            raise GatewayError("上传格式无效", 415)
+        for key, pattern in (("X-Mori-Filename", r"[\x21-\x7e]{1,3000}"),
+                             ("X-Mori-Purpose", r"edit-mask|edit-source"),
+                             ("X-Mori-Sha256", r"[a-fA-F0-9]{64}"),
+                             ("X-Mori-Speech-Lang", r"[A-Za-z0-9_-]{1,32}")):
+            value = headers.get(key)
+            if value is not None:
+                if not re.fullmatch(pattern, value):
+                    raise GatewayError("上传参数无效")
+                scope[key] = value
+        return scope, mime
+    return scope, None
 
 
 def _canvas_id(value):
@@ -193,6 +238,7 @@ class MoriGateway:
         self.event_seq = 0
         self.selected_asset = None
         self.active_canvas = "default"
+        self.active_workspace = "personal"
         self.cloud_canvas_ids = {"default"}
         self._legacy_migration = None
         self.assets_by_id = {}
@@ -297,6 +343,11 @@ class MoriGateway:
                         raise GatewayError("请求来源无效", 403)
                     if self.headers.get("Sec-Fetch-Site") in ("cross-site",):
                         raise GatewayError("请求来源无效", 403)
+                    if route.path == "/ws/canvas" and self.command == "GET":
+                        if origin != gateway.origin:
+                            raise GatewayError("协作连接来源无效", 403)
+                        gateway._collaboration(self, route.query)
+                        return
                     raw_length = self.headers.get("Content-Length", "0")
                     try:
                         length = int(raw_length)
@@ -315,7 +366,7 @@ class MoriGateway:
                     payload = self.rfile.read(length) if length else None
                     status, headers, data = gateway.handle(self.command, self.path, payload,
                         browser_user=self.headers.get("X-Mori-User"), enforce_user=True,
-                        browser_canvas=self.headers.get("X-Mori-Canvas"), byte_range=self.headers.get("Range"))
+                        browser_canvas=self.headers.get("X-Mori-Canvas"), byte_range=self.headers.get("Range"), request_headers=self.headers)
                     media = BINARY_MEDIA.fullmatch(route.path)
                     extra = {key: headers[key] for key in ("content-range", "accept-ranges", "content-disposition")
                              if media and key in headers}
@@ -337,6 +388,80 @@ class MoriGateway:
         self.origin = "http://" + self.host
         self.url = self.origin + "/connect/" + self.token
         self.thread = threading.Thread(target=self.httpd.serve_forever, name="Mori bridge", daemon=True)
+
+    def _collaboration(self, handler, query):
+        """Relay an authenticated WebSocket, without negotiating optional extensions."""
+        key = handler.headers.get("Sec-WebSocket-Key", "")
+        if (handler.headers.get("Upgrade", "").lower() != "websocket"
+                or handler.headers.get("Sec-WebSocket-Version") != "13"
+                or not re.fullmatch(r"[A-Za-z0-9+/]{22}==", key)):
+            raise GatewayError("协作连接格式无效", 400)
+        params = parse_qs(query)
+        canvas = _canvas_id(params.get("canvas", ["default"])[0])
+        values = {"canvas": canvas}
+        for name, pattern in (("workspace", "team:" + CANVAS_ID), ("share", SHARE_ID),
+                              ("displayName", r"[^\x00-\x1f]{1,180}")):
+            if name in params:
+                if len(params[name]) != 1 or not re.fullmatch(pattern, params[name][0]):
+                    raise GatewayError("协作参数无效")
+                values[name] = params[name][0]
+        with self.session_lock:
+            self._sync_identity()
+            epoch, client = self.epoch, self._channel(canvas)
+        connection, response = client.open_canvas_stream(urlencode(values), key)
+        try:
+            expected = base64.b64encode(hashlib.sha1(
+                (key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode("ascii")).digest()).decode()
+            if (response.status != 101 or response.getheader("Sec-WebSocket-Accept") != expected
+                    or response.getheader("Upgrade", "").lower() != "websocket"
+                    or response.getheader("Sec-WebSocket-Extensions")):
+                raise GatewayError("协作连接未建立", 502)
+            peer, local = connection.sock, handler.connection
+            if peer is None or self.closed or epoch != self.epoch:
+                raise GatewayError("协作连接已关闭", 409)
+            handler.close_connection = True
+            handler.send_response(101)
+            handler.send_header("Upgrade", "websocket")
+            handler.send_header("Connection", "Upgrade")
+            handler.send_header("Sec-WebSocket-Accept", expected)
+            handler.end_headers()
+            # Preserve frames buffered with the HTTP response, including the initial document.
+            def receive():
+                try:
+                    while not self.closed and epoch == self.epoch:
+                        data = response.fp.read1(65536)
+                        if not data or self.closed or epoch != self.epoch:
+                            break
+                        local.sendall(data)
+                except (OSError, ValueError):
+                    pass
+                finally:
+                    try:
+                        local.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+            peer.settimeout(None)
+            reader = threading.Thread(target=receive, daemon=True, name="Mori canvas sync")
+            reader.start()
+            try:
+                while not self.closed and epoch == self.epoch:
+                    if not select.select([local], [], [], 0.5)[0]:
+                        continue
+                    data = local.recv(65536)
+                    if not data or self.closed or epoch != self.epoch:
+                        break
+                    peer.sendall(data)
+            except OSError:
+                pass
+            finally:
+                try:
+                    peer.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                reader.join(2)
+        finally:
+            response.close()
+            connection.close()
 
     def start(self):
         self.thread.start()
@@ -383,6 +508,7 @@ class MoriGateway:
                 self.events.clear()
                 self.selected_asset = None
                 self.active_canvas = "default"
+                self.active_workspace = "personal"
                 self.cloud_canvas_ids = {"default"}
                 self.assets_by_id.clear()
                 self.jobs_by_id.clear()
@@ -447,6 +573,7 @@ class MoriGateway:
         epoch = self.epoch
         with self.lock:
             capture_canvas = self.active_canvas
+            capture_workspace = self.active_workspace
         started = time.perf_counter()
         self.notify("正在读取 Krita 参考区域…")
         read_started = time.perf_counter()
@@ -467,6 +594,8 @@ class MoriGateway:
             if self.closed or self.epoch != epoch:
                 return
             client = self._channel(capture_canvas)
+            client._canvas_headers = {} if capture_workspace == "personal" else {"X-Mori-Workspace": capture_workspace}
+            digest = (capture_workspace, capture_canvas, digest)
             with self.lock:
                 asset = self.reference_assets.get(digest)
         upload_started = time.perf_counter()
@@ -483,7 +612,7 @@ class MoriGateway:
                     return
                 self.pending_captures[import_id] = epoch
                 self._cache_media(preview_url, data, mime, epoch)
-                self.push("capture_pending", importId=import_id, asset=preview, canvasId=capture_canvas)
+                self.push("capture_pending", importId=import_id, asset=preview, canvasId=capture_canvas, workspace=capture_workspace)
         if asset is None:
             size = len(data) / (1024 * 1024)
             self.notify("正在上传参考图 · %.2f MB…" % size)
@@ -501,7 +630,7 @@ class MoriGateway:
                 with self.lock:
                     self.pending_captures.pop(import_id, None)
                     if import_id and epoch == self.epoch and not self.closed:
-                        self.push("capture_failed", importId=import_id, error=str(error)[:500], canvasId=capture_canvas)
+                        self.push("capture_failed", importId=import_id, error=str(error)[:500], canvasId=capture_canvas, workspace=capture_workspace)
                 raise
         with self.session_lock:
             self._sync_identity()
@@ -509,12 +638,12 @@ class MoriGateway:
                 return
             with self.lock:
                 self.assets_by_id[asset["id"]] = asset
-                self.uploaded_assets[asset["id"]] = asset
+                self.uploaded_assets[(capture_workspace, asset["id"])] = asset
                 self.reference_assets[digest] = asset
                 self.pending_captures.pop(import_id, None)
                 self._cache_media(asset["url"], data, mime, epoch)
                 self._invalidate_reads()
-                self.push("asset", asset=asset, importId=import_id, display=display, canvasId=capture_canvas)
+                self.push("asset", asset=asset, importId=import_id, display=display, canvasId=capture_canvas, workspace=capture_workspace)
         metrics = dict(getattr(captured, "metrics", {}))
         metrics.update(gui_read_ms=round(read_ms, 1), prepare_ms=round(prepare_ms, 1),
                        upload_ms=round((time.perf_counter()-upload_started)*1000, 1),
@@ -670,14 +799,16 @@ class MoriGateway:
         public_image = method == "GET" and re.fullmatch(r"/api/community/items/" + CANVAS_ID + r"/media/a[0-9]+", pathname)
         protected = ((pathname.startswith('/api/') and pathname not in ('/api/auth/session','/api/auth/login','/api/auth/register'))
                      or pathname in ('/krita/events','/krita/selection'))
-        if protected and not public_image and enforce_user and (browser_user or None) != (self.client.user_id or None):
+        if protected and not public_image and not pathname.startswith("/api/share/canvas/") and enforce_user and (browser_user or None) != (self.client.user_id or None):
             raise GatewayError("账号会话已改变，请刷新插件画布后继续。", 401)
 
     def handle(self, method, path, body=None, browser_user=None, enforce_user=False, browser_canvas=None,
-               byte_range=None):
+               byte_range=None, request_headers=None):
         route = urlsplit(path)
         pathname = route.path
         canvas_id = _canvas_id(browser_canvas)
+        context, upload_type = _request_context(pathname, method, request_headers or {})
+        workspace = context.get("X-Mori-Workspace", "personal")
         # Local UI work never waits behind TLS, server polling or image uploads.
         local = not pathname.startswith(("/api/", "/media/"))
         if local:
@@ -685,7 +816,7 @@ class MoriGateway:
                 self._sync_identity()
                 self._authorize(pathname, browser_user, enforce_user, method)
                 epoch, key = self.epoch, self._account_key()
-            result = self._local(method, path, body, key, canvas_id)
+            result = self._local(method, path, body, key, canvas_id, workspace)
             with self.lock:
                 self._sync_identity()
                 if self.epoch != epoch and pathname.startswith(("/krita/", "/api/")) and not pathname.startswith('/krita/auth/browser/'):
@@ -702,7 +833,7 @@ class MoriGateway:
                 if cached:
                     return 200, {"content-type": cached[0]}, cached[1]
             # Large video/model JSON uploads are opaque to the native plugin.
-            value = json.loads(body) if body and pathname not in ("/api/video/assets", "/api/3d/assets") else {}
+            value = json.loads(body) if body and not upload_type and pathname not in ("/api/video/assets", "/api/3d/assets") else {}
             tracked = self._tracking_request(method, pathname, value)
             epoch = self.epoch
             if pathname.startswith("/api/auth/"):
@@ -711,11 +842,13 @@ class MoriGateway:
                 self._invalidate_reads()
                 return self._remote(self.client, method, path, body, value, tracked, epoch, canvas_id)
             client = self._channel(canvas_id)
+            client._canvas_headers = context
+            client._upload_type = upload_type
         cacheable = method == "GET" and pathname in ("/api/assets", "/api/jobs", "/api/assistant/commands")
         if pathname in ("/api/canvases", "/api/state") or pathname.startswith("/api/canvases/"):
             # Keep a delayed list/state response from granting local access again after a delete.
             with self.canvas_lock:
-                if pathname == "/api/canvases" and method == "GET" and not route.query:
+                if pathname == "/api/canvases" and method == "GET" and not route.query and not context:
                     self._migrate_legacy(client, epoch)
                 return self._remote(client, method, path, body, value, tracked, epoch, canvas_id)
         if cacheable:
@@ -738,6 +871,28 @@ class MoriGateway:
         # New website actions retain explicit methods. This does not open an
         # unrestricted proxy to administration or future server endpoints.
         new_routes = (
+            (r"/api/(?:assets/(?:dedup|uploads)|thumbnails/batch|speech/transcribe)", ("POST",)),
+            (UPLOAD, ("DELETE",)),
+            (CHUNK, ("PUT",)),
+            (UPLOAD + r"/complete", ("POST",)),
+            (r"/api/(?:favorites|prompt-templates)", ("GET",)),
+            (r"/api/(?:favorites/toggle|prompt-nodes/generate)", ("POST",)),
+            (r"/api/prompt-templates/(?:templates|categories|import|reset)", ("POST",)),
+            (r"/api/prompt-templates/(?:templates|categories)/" + ID, ("DELETE",)),
+            (r"/api/community/items/" + ID + r"/style-reference", ("POST",)),
+            (r"/api/tool-library/tools/" + ID + r"/fork", ("POST",)),
+            (r"/api/(?:teams|shares|comments)", ("GET", "POST")),
+            (TEAM, ("GET", "PATCH", "DELETE")),
+            (TEAM + r"/(?:members|invites)", ("POST",)),
+            (TEAM + r"/members/" + ID, ("PATCH", "DELETE")),
+            (TEAM + r"/invites/" + CANVAS_ID, ("DELETE",)),
+            (r"/api/invites/" + SHARE_ID, ("GET",)),
+            (r"/api/invites/" + SHARE_ID + r"/accept", ("POST",)),
+            (r"/api/comments/" + CANVAS_ID, ("PATCH", "DELETE")),
+            (r"/api/shares/" + CANVAS_ID, ("DELETE",)),
+            (PUBLIC_CANVAS, ("GET",)),
+            (PUBLIC_CANVAS + r"/(?:unlock|comments)", ("POST",)),
+            (PUBLIC_CANVAS + r"/media/[a-f0-9-]+(?:-preview)?\.(?:png|jpg|webp|gif|svg|mp4|wav|mp3|glb)", ("GET",)),
             (r"/api/mcp/connections", ("GET", "POST")),
             (r"/api/mcp/connections/" + CANVAS_ID, ("DELETE",)),
             (r"/api/layer-extractions", ("POST",)),
@@ -782,7 +937,7 @@ class MoriGateway:
             raise GatewayError("请在服务器管理端配置模型服务。", 403)
 
     def _read_once(self, client, method, path, body, value, tracked, epoch, canvas_id="default"):
-        key = (epoch, canvas_id, path)
+        key = (epoch, canvas_id, path, tuple(sorted(client._canvas_headers.items())))
         while True:
             with self.lock:
                 if self.closed or epoch != self.epoch:
@@ -822,7 +977,7 @@ class MoriGateway:
             query["scope"] = ["all"]
             remote_path = urlunsplit(("", "", parts.path, urlencode(query, doseq=True), ""))
         status, headers, data = client.raw_request(method, remote_path, body=body,
-                                                   content_type="application/json" if body else None,
+                                                   content_type=(getattr(client, "_upload_type", None) or "application/json") if body else None,
                                                    **({"byte_range": byte_range} if byte_range is not None else {}))
         with self.session_lock:
             self._sync_identity()
@@ -839,8 +994,15 @@ class MoriGateway:
                     self._invalidate_reads()
                 if pathname == "/api/assets" and isinstance(result, list):
                     ids = {asset.get("id") for asset in result}
+                    scope = client._canvas_headers.get("X-Mori-Workspace", "personal")
                     with self.lock:
-                        result = result + [asset for asset_id, asset in self.uploaded_assets.items() if asset_id not in ids]
+                        result = result + [asset for (ws, asset_id), asset in self.uploaded_assets.items()
+                                           if ws == scope and asset_id not in ids and "X-Mori-Share" not in client._canvas_headers]
+                if pathname == "/api/assets/dedup" or pathname == "/api/assets/uploads":
+                    if isinstance(result, dict) and isinstance(result.get("asset"), dict):
+                        self._observe("POST", "/api/assets", result["asset"], None)
+                elif re.fullmatch(UPLOAD + "/complete", pathname):
+                    self._observe("POST", "/api/assets", result, None)
                 self._observe(method, pathname, result, tracked)
                 if pathname == "/api/assets" and method == "POST" and isinstance(result, dict) and result.get("url"):
                     match = re.fullmatch(r"data:(image/(?:png|jpeg|webp));base64,([A-Za-z0-9+/=\r\n]+)", value.get("dataUrl", ""))
@@ -849,7 +1011,7 @@ class MoriGateway:
                             image = base64.b64decode(match.group(2), validate=True)
                             self._cache_media(result["url"], image, match.group(1), epoch)
                             with self.lock:
-                                self.uploaded_assets[result["id"]] = result
+                                self.uploaded_assets[(client._canvas_headers.get("X-Mori-Workspace", "personal"), result["id"])] = result
                         except (ValueError, TypeError):
                             pass
                 if pathname == "/api/auth/session" and isinstance(result, dict):
@@ -939,7 +1101,7 @@ class MoriGateway:
                 self._browser_login = BrowserLogin(self.client, self._sync_identity)
             return self._browser_login
 
-    def _local(self, method, path, body, account_key, canvas_id="default"):
+    def _local(self, method, path, body, account_key, canvas_id="default", workspace="personal"):
         route = urlsplit(path)
         pathname = route.path
         if pathname.startswith('/krita/auth/browser/'):
@@ -970,20 +1132,26 @@ class MoriGateway:
             after = int(parse_qs(route.query).get("after", ["0"])[0])
             with self.lock:
                 self._assert_cloud_canvas(canvas_id)
+                if self.active_workspace != workspace:
+                    self.selected_asset = None
+                self.active_workspace = workspace
                 self.active_canvas = canvas_id
                 return self._json([e for e in self.events if e["seq"] > after
-                                   and (e.get("canvasId", "default") == canvas_id or e["type"] == "status")])
+                                   and ((e.get("canvasId", "default") == canvas_id and e.get("workspace", "personal") == workspace) or e["type"] == "status")])
         if pathname == "/krita/selection" and method == "POST":
             value = json.loads(body or b"{}")
             with self.lock:
                 self._assert_cloud_canvas(canvas_id)
+                if self.active_workspace != workspace:
+                    self.selected_asset = None
+                self.active_workspace = workspace
                 self.active_canvas = canvas_id
                 self.selected_asset = value.get("assetId")
             return self._json({"ok": True})
         if method != "GET":
             raise GatewayError("请求方式无效", 405)
         name = unquote(pathname).lstrip("/") or "index.html"
-        if pathname == "/community" or re.fullmatch(r"/share/" + ID, pathname):
+        if pathname == "/community" or re.fullmatch(r"/share/" + ID, pathname) or re.fullmatch(r"/(?:invite|share/canvas)/" + SHARE_ID + "/?", pathname):
             name = "index.html"
         dest = (self.web_root / name).resolve()
         if self.web_root not in dest.parents or not dest.is_file():

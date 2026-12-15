@@ -5,9 +5,10 @@ import unittest
 from unittest import mock
 
 import test_webview_lifecycle as fixture
-from test_webview_lifecycle import QProcess
+QProcess = getattr(fixture, "QProcess", None)
 
 
+@unittest.skipIf(QProcess is None, "Requires Krita Qt")
 class LoadingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

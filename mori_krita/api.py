@@ -320,6 +320,7 @@ class MoriClient:
         self.user = None
         self.auth_enabled = True
         self._canvas_id = None
+        self._canvas_headers = {}
         self._session_store = session_store if scheme == "https" else None
         self._session_restored = False
         if self._session_store is not None:
@@ -424,6 +425,7 @@ class MoriClient:
                 fork = MoriClient(self._base_url, self.timeout,
                                   _transport_pool=owner._transport_pool, _proxy_config=self._proxy_config)
                 fork._canvas_id = self._canvas_id
+                fork._canvas_headers = self._canvas_headers.copy()
                 for cookie in self._cookies:
                     fork._cookies.set_cookie(copy.deepcopy(cookie))
                 fork.user_id = self.user_id
@@ -525,6 +527,26 @@ class MoriClient:
         elif status == 401 and (route == "/api/auth/session" or not route.startswith("/api/auth/")):
             self.clear_session()
 
+    def open_canvas_stream(self, query, key):
+        """Connect only to the configured Mori canvas collaboration endpoint."""
+        self._check_snapshot()
+        address = urllib.parse.urlsplit(self.base_url)
+        path = "/ws/canvas?" + query
+        request = urllib.request.Request(self.base_url + path, headers={
+            "Origin": self.base_url, "Connection": "Upgrade", "Upgrade": "websocket",
+            "Sec-WebSocket-Version": "13", "Sec-WebSocket-Key": key})
+        self._cookies.add_cookie_header(request)
+        factory = http.client.HTTPSConnection if address.scheme == "https" else http.client.HTTPConnection
+        conn = factory(address.hostname, address.port, timeout=10)
+        try:
+            conn.request("GET", path, headers=dict(request.header_items()))
+            response = conn.getresponse()
+            self._check_snapshot()
+            return conn, response
+        except Exception:
+            conn.close()
+            raise
+
     def raw_request(self, method: str, path: str, body: bytes | None = None,
                     content_type: str | None = None, progress=None, *, canvas_id=None,
                     byte_range=None) -> tuple[int, dict[str, str], bytes]:
@@ -547,6 +569,8 @@ class MoriClient:
         if content_type and re.search(r"[\r\n]", content_type):
             raise MoriApiError("请求类型无效", code="INVALID_BODY")
         headers = {"Accept": "application/json, image/*;q=0.9", "User-Agent": "Mori-Krita/0.1"}
+        if not route.startswith('/api/auth/'):
+            headers.update(self._canvas_headers)
         if byte_range is not None:
             if (method not in ("GET", "HEAD") or not route.startswith("/media/") or
                     not re.fullmatch(r"bytes=(?:[0-9]{1,16}-[0-9]{0,16}|-[0-9]{1,16})", byte_range)):
